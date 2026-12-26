@@ -5,9 +5,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+
+from orchestra.pi_executor import parse_pi_events
 
 
 @pytest.mark.skipif(not shutil.which('pi'), reason='需要安装 Pi coding agent')
@@ -75,7 +78,7 @@ for _ in range(80):
 else:
     sys.exit(3)
 if task == 'broken':
-    print('RAW-MARKER', file=sys.stderr)
+    print('RAW-MARKER' + chr(133) + chr(8232) + chr(8233), file=sys.stderr)
     print('invalid')
     sys.exit(2)
 if task == 'denied':
@@ -100,7 +103,16 @@ sys.exit(int(task == 'exit'))
                                      env=env, text=True, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
                 assert run.returncode == 0 and 'done' in run.stdout, (run.stdout, run.stderr)
                 assert sorted((project / 'called').read_text().splitlines()) == ['broken', 'denied', 'exit', 'read $(false)']
-                events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
+                events = [json.loads(line) for line in run.stdout.split('\n') if line.startswith('{')]
+                assert '\u0085\u2028\u2029' in run.stdout
+                receipt, code, _ = parse_pi_events(run.stdout.encode(), '', run.returncode, False,
+                                                   'gateway', time.monotonic())
+                assert code == 0 and receipt['response'] == 'done' and receipt['tool_errors'] == 3
+                # 只移除一条失败事件，保留最终回复和其余并行工具。
+                partial = '\n'.join(json.dumps(e) for e in events
+                                    if not (e['type'] == 'tool_execution_end' and e['toolCallId'] == 'sub2'))
+                receipt, code, _ = parse_pi_events(partial.encode(), '', 0, False, 'gateway', time.monotonic())
+                assert code == 1 and receipt['error']['code'] == 'invalid_result'
                 ends = {e['toolCallId']: e for e in events if e['type'] == 'tool_execution_end'}
                 assert not ends['sub0']['isError']
                 for key in ['sub1', 'sub2', 'sub3']:

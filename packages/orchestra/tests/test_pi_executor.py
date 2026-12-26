@@ -93,6 +93,58 @@ def test_exit_zero_or_partial_stream_is_not_success(stdout, code, descendants, e
     assert exit_code == 1 and receipt["status"] == "error" and receipt["error"]["code"] == error
 
 
+@pytest.mark.parametrize("messages", [
+    1, [assistant(), None], [assistant(), {"role": "user"}],
+    [assistant(usage=[1])], [assistant(usage={"input": float("nan")})],
+    [assistant(usage={"input": 1e308}), assistant(usage={"input": 1e308})],
+    [assistant(content=123)], [assistant(content=[{"type": "text", "text": None}])], [assistant("x\ud800")],
+    [assistant(content=[{"type": "text", "text": "partial"}, {"type": "text", "text": 7}])],
+])
+def test_malformed_terminal_message_is_a_serializable_failure(messages):
+    raw = json.dumps({"type": "agent_end", "messages": messages}).encode()
+    receipt, code, _ = parse(raw)
+    assert code == 1 and receipt["error"]["code"] == "invalid_result"
+    assert "response" not in receipt
+    json.dumps(receipt, ensure_ascii=False, allow_nan=False).encode()
+
+
+@pytest.mark.parametrize("extra", [
+    [{"type": "tool_execution_start", "toolCallId": "pending"}],
+    [{"type": "tool_execution_start", "toolCallId": "a"},
+     {"type": "tool_execution_end", "toolCallId": "b", "isError": False}],
+    [{"type": "tool_execution_end"}],
+    [{"type": "tool_execution_end", "isError": 1}],
+    [{"type": "tool_execution_end", "isError": "false"}],
+])
+def test_incomplete_tool_evidence_is_not_success(extra):
+    raw = events({"type": "tool_execution_end", "isError": True}, *extra,
+                 {"type": "agent_end", "messages": [assistant()]})
+    receipt, code, _ = parse(raw)
+    assert code == 1 and receipt["error"]["code"] == "invalid_result"
+    assert receipt["tool_errors"] == 1 and "response" not in receipt
+
+
+def test_tool_result_must_have_matching_evidence_without_double_counting():
+    result = {"role": "toolResult", "toolCallId": "t", "isError": True}
+    end = {"type": "agent_end", "messages": [assistant(stop="toolUse"), result, assistant()]}
+    tool = {"type": "tool_execution_end", "toolCallId": "t", "isError": True}
+    for raw in (events(end), events({**tool, "isError": False}, end),
+                events({**tool, "toolCallId": "other"}, end)):
+        receipt, code, _ = parse(raw)
+        assert code == 1 and receipt["error"]["code"] == "invalid_result"
+    receipt, code, _ = parse(events(tool, end))
+    assert code == 0 and receipt["tool_errors"] == 1
+
+
+def test_truncated_event_after_success_cannot_be_ignored_as_console_noise():
+    raw = events({"type": "agent_end", "messages": [assistant("old")]}) + b"\n"
+    assert parse(raw + b"ordinary log")[1] == 0
+    for partial in (b'{"type":"agent_sta', b' {"type":"tool_execution_end","isError":tru'):
+        receipt, code, _ = parse(raw + partial)
+        assert code == 1 and receipt["error"]["code"] == "invalid_result"
+        assert "response" not in receipt
+
+
 def test_praxismesh_classifies_pi_receipts():
     receipts = pytest.importorskip("praxismesh.runtime.receipts")
     ok, _, _ = parse(events({"type": "agent_end", "messages": [assistant()]}))

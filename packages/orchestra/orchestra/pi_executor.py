@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import time
+from collections import Counter
 
 from .sub_executor import NativeAgentExecutor, SubResult, SubTask, _failure
 from .targets import ExecutionTarget
@@ -16,9 +18,52 @@ WORKER_PROMPT = ("你是 Orchestra 派发的叶子 Sub，不是 Super。只完�
 _REMAINED = "Pi 退出后其进程组仍有残留；已按本调用拥有的进程组清理，不能确认任务完成"
 
 
-def _text(message: dict) -> str:
-    return "".join(b.get("text", "") for b in message.get("content") or ()
-                   if isinstance(b, dict) and b.get("type") == "text").strip()
+def _string(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("字段不是字符串")
+    value.encode()  # JSON 转义可携带孤立代理项，无法写入 UTF-8 收据。
+    return value
+
+
+def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("缺少消息列表")
+    usage: dict = {}
+    turns = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            raise TypeError("消息格式错误")
+        if message.get("role") == "toolResult":
+            # 并行工具的结束顺序不一定与消息顺序一致，按调用 ID 和结果核对，不重复计数。
+            key = (_string(message.get("toolCallId")), message.get("isError"))
+            if not isinstance(key[1], bool) or not completed[key]:
+                raise ValueError("工具消息与结束事件不符")
+            completed[key] -= 1
+        if message.get("role") != "assistant":
+            continue
+        turns += 1
+        stats = message.get("usage", {})
+        if not isinstance(stats, dict):
+            raise TypeError("用量格式错误")
+        for key, value in stats.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total = usage.get(key, 0) + value
+                if isinstance(total, float) and not math.isfinite(total):
+                    raise ValueError("用量不是有限数")
+                usage[_string(key)] = total
+    last = messages[-1]
+    if last.get("role") != "assistant" or not isinstance(last.get("content"), list):
+        raise ValueError("末条消息不是有效的 assistant 回复")
+    for field in ("stopReason", "provider", "model", "errorMessage"):
+        if last.get(field) is not None:
+            _string(last[field])
+    parts = []
+    for block in last["content"]:
+        if not isinstance(block, dict):
+            raise TypeError("内容块格式错误")
+        if block.get("type") == "text":
+            parts.append(_string(block.get("text")))
+    return last, "".join(parts).strip(), usage, turns
 
 
 def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants_at_exit: bool,
@@ -30,6 +75,9 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
             "served_model": None, "selected_account": None, "descendants_at_exit": descendants_at_exit,
             "duration_seconds": round(time.monotonic() - started, 4)}
     session_id, end, tool_errors = None, None, 0
+    pending: set[str] = set()
+    completed: Counter = Counter()
+    incomplete = False
     try:
         # Pi 仅用 LF 分隔事件；splitlines() 会切开 JSON 字符串内的合法 Unicode 字符。
         lines = stdout.decode().split("\n")
@@ -38,38 +86,57 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
     for line in lines:
         try:
             event = json.loads(line)
-        except ValueError:
-            continue  # 非事件输出不参与判定；缺 agent_end 时整体判为无效收据。
+        except (ValueError, RecursionError):
+            # 允许普通日志，但损坏的 JSON 对象可能是已启动的新运行或丢失的工具错误。
+            incomplete |= line.lstrip().startswith("{")
+            continue
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
         if kind == "session":
-            session_id = event.get("id")
-        elif kind == "tool_execution_end" and event.get("isError") is True:
-            tool_errors += 1
+            try:
+                session_id = _string(event.get("id"))
+            except (TypeError, ValueError):
+                incomplete = True
+        elif kind == "tool_execution_start":
+            call = event.get("toolCallId")
+            if not isinstance(call, str) or not call or call in pending:
+                incomplete = True
+            else:
+                pending.add(call)
+        elif kind == "tool_execution_end":
+            failed = event.get("isError")
+            call = event.get("toolCallId")
+            if not isinstance(failed, bool):
+                incomplete = True
+                continue
+            tool_errors += int(failed)
+            if isinstance(call, str):
+                pending.discard(call)
+                completed[call, failed] += 1
         elif kind == "agent_start":
             end = None  # 新运行尚未结束时不能沿用上次回答。
+            incomplete |= bool(pending)
+            completed.clear()
         elif kind == "agent_end":
+            incomplete |= bool(pending)
             end = event
-    assistants = [m for m in (end or {}).get("messages") or () if isinstance(m, dict) and m.get("role") == "assistant"]
-    if not assistants:
+    try:
+        if incomplete or pending:
+            raise ValueError("事件不完整")
+        last, response, usage, turns = _summary((end or {}).get("messages"), completed)
+    except (TypeError, ValueError, OverflowError):
         code = "process_group_remained" if descendants_at_exit else "invalid_result"
-        message = _REMAINED if descendants_at_exit else "Pi 未返回带 assistant 消息的 agent_end；执行状态未知"
+        message = _REMAINED if descendants_at_exit else "Pi 事件不完整或终态格式无效；执行状态未知"
         return {**base, "status": "error", "session_id": session_id, "tool_errors": tool_errors,
                 "error": {"code": code, "message": message}}, 1, diagnostic
-    last = assistants[-1]
-    usage: dict = {}
-    for message in assistants:
-        for key, value in (message.get("usage") or {}).items():
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                usage[key] = usage.get(key, 0) + value
-    response, stop = _text(last), last.get("stopReason")
+    stop = last.get("stopReason")
     valid = (returncode == 0 and not descendants_at_exit and stop == "stop"
              and last.get("provider") == PROVIDER and bool(response))
     result = {**base, "status": "success" if valid else "error", "stop_reason": stop,
               "provider": last.get("provider"), "requested_alias": last.get("model"),
               "response": response or None, "session_id": session_id, "usage": usage or None,
-              "turns": len(assistants), "tool_errors": tool_errors}
+              "turns": turns, "tool_errors": tool_errors}
     if not valid:
         if descendants_at_exit:
             code, message = "process_group_remained", _REMAINED

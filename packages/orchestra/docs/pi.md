@@ -54,7 +54,7 @@ TASK
 
 只读范围是任务约定，不是操作系统沙箱。原生执行器负责认证、权限、超时和各自成功契约。退出失败、拒绝和无效收据按错误返回，不自动换目标重放；Super 核实收据和实际产物，不能从请求别名推断服务模型。不要把密钥或完整会话塞进任务。工具调用只在选择本 provider 时可用。
 
-Pi 收据应有 `worker=pi`、`native_cli=pi`、`native_exit_code=0`、`stop_reason=stop`、非空回复且无残留进程。检查 `tool_errors` 和实际产物；未返回的 `target_id`、`served_model`、`selected_account` 均为未知。叶子模式不注册派工工具，CLI 也拒绝嵌套；环境标记不是安全沙箱。
+Pi 收据应有 `worker=pi`、`native_cli=pi`、`native_exit_code=0`、`stop_reason=stop`、非空回复且无残留进程。检查 `tool_errors` 和实际产物；若工具已开始却缺少结束事件、`isError` 不是布尔值，或最终 `toolResult` 与结束事件不符，收据返回 `invalid_result`。此时 `tool_errors` 只统计已确认的失败，不能用零证明工具全部成功。未返回的 `target_id`、`served_model`、`selected_account` 均为未知。叶子模式不注册派工工具，CLI 也拒绝嵌套；环境标记不是安全沙箱。
 
 显式使用 `--executor target`、网关宿主且启用原生桥时，`/admin/sub-admission` 给同一官方目标返回桥上仍有效的 `native_cooldown`，新 Sub 在启动前跳过它。不认识额度、冷却到期或旧版网关返回 `null` 时仍由官方 CLI 判断。只复用桥已经观察到的冷却，不从 CLI 错误文案猜重置时间，不持久化跨重启状态；单独 Sub 遇到限制不意味着桥已获知。独立原生入口仍不要求网关服务。
 
