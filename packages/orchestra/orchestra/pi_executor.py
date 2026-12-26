@@ -95,6 +95,8 @@ class PiExecutor(NativeAgentExecutor):
                "ORCHESTRA_URL": self.gateway_url, "PI_OFFLINE": "1", "NO_PROXY": no_proxy, "no_proxy": no_proxy}
         argv = [cli, "--mode", "json", "-p", "--no-session", "--provider", PROVIDER,
                 "--model", model, "--append-system-prompt", WORKER_PROMPT]
+        if env.get("ORCHESTRA_PI_NO_CONTEXT_FILES") == "1":
+            argv.append("--no-context-files")
         return argv, env
 
     def execute(self, task: SubTask, target: ExecutionTarget) -> SubResult:

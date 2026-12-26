@@ -13,7 +13,12 @@ const model = worker ? process.env.ORCHESTRA_PI_MODEL ?? "" : "agentos-superior"
 const flags = ["sub", "--harness", "pi", "--host-channel", "gateway"];
 const local = /^http:\/\/127\.0\.0\.1:\d+$/;
 // Pi 的 bash 工具没有宿主标识；宿主模式写入后，经 bash 调用的 orchestra/PraxisMesh 子进程据此派发 Pi 无头 Sub。
-if (!worker) Object.assign(process.env, { ORCHESTRA_HOST: "pi", ORCHESTRA_HOST_CHANNEL: "gateway" });
+if (!worker) {
+  Object.assign(process.env, { ORCHESTRA_HOST: "pi", ORCHESTRA_HOST_CHANNEL: "gateway" });
+  if (process.argv.includes("-nc") || process.argv.includes("--no-context-files")) {
+    process.env.ORCHESTRA_PI_NO_CONTEXT_FILES = "1";
+  }
+}
 
 function endpoint() {
   if (worker) {

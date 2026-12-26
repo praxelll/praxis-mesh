@@ -11,7 +11,8 @@ import pytest
 
 
 @pytest.mark.skipif(not shutil.which('pi'), reason='需要安装 Pi coding agent')
-def test_pi_parallel_sub_receipts_and_session_identity(tmp_path):
+@pytest.mark.parametrize('flags', [[], ['-nc'], ['--no-context-files']])
+def test_pi_parallel_sub_receipts_and_session_identity(tmp_path, flags):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -62,6 +63,7 @@ if sys.argv[1:] == ['url']:
     print(os.environ['FIXTURE_URL'])
     sys.exit()
 assert os.environ['ORCHESTRA_HOST'] == 'pi' and os.environ['ORCHESTRA_HOST_CHANNEL'] == 'gateway'
+assert os.getenv('ORCHESTRA_PI_NO_CONTEXT_FILES') == os.getenv('EXPECTED_NO_CONTEXT')
 task = sys.stdin.read()
 assert sys.argv[1:] == ['sub', '--harness', 'pi', '--host-channel', 'gateway', '--cwd', os.getcwd(), '--timeout', '600', '--gateway-url', os.environ['FIXTURE_URL']]
 with open('called', 'a') as log:
@@ -85,8 +87,10 @@ print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', wor
         try:
             env = dict(HOME=str(tmp_path), PATH=os.environ['PATH'], PI_OFFLINE='1',
                        FIXTURE_URL=f'http://127.0.0.1:{server.server_port}')
+            if flags:
+                env['EXPECTED_NO_CONTEXT'] = '1'
             for _ in range(2):
-                run = subprocess.run(['pi', '--no-session', '-p', 'same first question'], cwd=project,
+                run = subprocess.run(['pi', '--no-session', *flags, '-p', 'same first question'], cwd=project,
                                      env=env, text=True, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
                 assert run.returncode == 0 and 'done' in run.stdout, (run.stdout, run.stderr)
                 assert sorted((project / 'called').read_text().splitlines()) == ['denied', 'read $(false)']
@@ -100,7 +104,9 @@ print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', wor
         assert path.startswith('/v1/messages') and body['model'] == 'agentos-superior'
         assert body['thinking'] == {'type': 'adaptive'} and body['output_config']['effort'] == 'high'
         system = str(body['system'])
-        assert 'GLOBAL_RULE' in system and 'PROJECT_RULE' in system and 'SECONDARY_RULE' not in system
+        assert ('GLOBAL_RULE' in system) == (not flags)
+        assert ('PROJECT_RULE' in system) == (not flags)
+        assert 'SECONDARY_RULE' not in system
         assert any(t['name'] == 'orchestra_sub' for t in body['tools'])
         ids.append(body['metadata']['user_id'])
     assert ids[0] == ids[1] != ids[2] == ids[3]

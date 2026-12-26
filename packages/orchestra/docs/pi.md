@@ -21,6 +21,8 @@
 
 ## 派工 API
 
+- Pi 以 `-nc` 或 `--no-context-files` 启动时，配套扩展设置 `ORCHESTRA_PI_NO_CONTEXT_FILES=1`，由 Pi 执行器给叶子 CLI 增加原生 `--no-context-files`。这会关闭自动加载 AGENTS.md / CLAUDE.md，不禁止获准的显式文件读取，也不是沙箱。需同步更新扩展与执行器；其他执行器不使用该变量。
+
 - 宿主 `--harness pi` 默认使用 `--executor auto` → `pi`。扩展向子进程声明 `ORCHESTRA_HOST=pi` 和 `ORCHESTRA_HOST_CHANNEL=gateway`，因此 Pi 的 Bash 和继承环境的 PraxisMesh 入口也能识别。显式参数优先；不从模型名猜宿主。其他宿主和无声明的脚本保留 `target` 行为。可显式选 `target`、`pi`、`claude-code`、`gemini` 或 `agy`；指定执行器时不会自动换客户端。
 - 不指定 `--model`：一次 `pi --mode json -p --no-session` 请求 `orchestra/agentos-subordinate`。**Pi 执行工具，网关选择推理后端**。官方桥可能在网关内调用原生 CLI，SeatMux 可能使用 ACP；它们不是替代 Pi 的任务执行器。目标顺序是候选，不是命中证据。若执行策略不允许整个别名可能使用的通道或方式，启动前拒绝。不要重放。
 - `--model` 是目标 ID，不是模型名。Pi 只可直连有 Messages 别名的 HTTP 目标。固定原生或 SeatMux 目标会报 `incompatible_executor`；确实需要目标自身客户端时才显式选 `--executor target`。`--sub-only` 进一步约束为非空 canonical Sub 池内的叶子任务。

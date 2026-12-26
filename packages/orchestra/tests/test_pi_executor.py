@@ -131,7 +131,8 @@ def test_pi_sub_cannot_dispatch_again(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(not shutil.which("pi"), reason="需要安装 Pi coding agent")
 @pytest.mark.parametrize("target", ["luna", None])
-def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target):
+@pytest.mark.parametrize("no_context", [False, True])
+def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target, no_context):
     pytest.importorskip("cliweave.process")
     requests = []
 
@@ -172,6 +173,10 @@ def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target):
             url = f"http://127.0.0.1:{server.server_port}"
             monkeypatch.setenv("ORCHESTRA_HOST", "pi")
             monkeypatch.setenv("ORCHESTRA_HOST_CHANNEL", "gateway")
+            if no_context:
+                monkeypatch.setenv("ORCHESTRA_PI_NO_CONTEXT_FILES", "1")
+            else:
+                monkeypatch.delenv("ORCHESTRA_PI_NO_CONTEXT_FILES", raising=False)
             receipt, code, diagnostic = Dispatch.from_env(sub_only=True).run(
                 pool_config(), SubTask("say done", str(project), 60), target_id=target, gateway_url=url)
         finally:
@@ -185,4 +190,5 @@ def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target):
     assert receipt["served_model"] is None and receipt["selected_account"] is None
     assert "不得扩大范围" in str(requests[0]["messages"])
     assert WORKER_PROMPT in str(requests[0]["system"])
+    assert ("Pi is Super." in str(requests[0]["system"])) is not no_context
     assert not any(t["name"] == "orchestra_sub" for t in requests[0].get("tools", []))
