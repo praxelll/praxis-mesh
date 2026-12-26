@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -98,6 +101,42 @@ def test_sub_dispatch_plan_never_reads_stdin_or_starts_clients(tmp_path, monkeyp
                      "--host-channel", "claude-official"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["order"] == ["official", "cpa"] and payload["executed"] is False
+
+
+def test_pi_plan_skips_mock_server_import(tmp_path):
+    # 用冷进程验证；本测试模块本身已通过 app 导入 FastAPI。
+    program = """
+import sys
+from orchestra import cli
+assert cli.main(sys.argv[1:]) == 0
+assert 'orchestra.mock_upstream' not in sys.modules
+assert 'fastapi' not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, '-c', program, 'sub', '--config', str(config_file(tmp_path)),
+         '--dispatch-plan', '--harness', 'pi', '--host-channel', 'gateway', '--sub-only'],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['executed'] is False
+
+
+def test_mock_entrypoints_share_options(monkeypatch):
+    from orchestra import mock_upstream
+
+    calls = []
+
+    def record(args):
+        calls.append(vars(args))
+        return 0
+
+    monkeypatch.setattr(mock_upstream, 'serve', record)
+    args = ['--fail-mode', '500_once', '--exhaust-after', '3', '--port', '9102']
+    assert cli.main(['mock', *args]) == mock_upstream.main(args) == 0
+    via_cli, standalone = calls
+    assert standalone['fail_mode'] == '500_once'
+    for key, value in standalone.items():
+        assert via_cli[key] == value
 
 
 def test_pi_env_applies_only_without_explicit_override(tmp_path, monkeypatch, capsys):

@@ -1255,22 +1255,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="只打印映射，不动账本")
     p.set_defaults(func=cmd_migrate_ledger)
 
-    from .mock_upstream import FAIL_MODES
+    from .mock_options import add_mock_options
+
+    def cmd_mock(args):
+        from .mock_upstream import serve
+        return serve(args)
 
     p = sub.add_parser("mock", help="启动本地假上游（无需真实 key）")
-    p.add_argument("--port", type=int, default=9101)
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--name", default="mock")
-    p.add_argument("--exhaust-after", type=int, default=None)
-    p.add_argument("--fail-mode", default="none", choices=FAIL_MODES)
-    p.add_argument("--delay", type=float, default=0.0)
-    p.add_argument("--token-limit", type=int, default=1_000_000)
-    p.set_defaults(func=lambda a: __import__(
-        "orchestra.mock_upstream", fromlist=["main"]).main([
-            "--port", str(a.port), "--host", a.host, "--name", a.name,
-            "--fail-mode", a.fail_mode, "--delay", str(a.delay),
-            "--token-limit", str(a.token_limit),
-        ] + (["--exhaust-after", str(a.exhaust_after)] if a.exhaust_after else [])))
+    add_mock_options(p)
+    p.set_defaults(func=cmd_mock)
 
     p = sub.add_parser("switch", help="一键切换网关 (new|old|status)")
     p.add_argument("target", nargs="?", default="status", choices=["new", "old", "status", "rollback"])
