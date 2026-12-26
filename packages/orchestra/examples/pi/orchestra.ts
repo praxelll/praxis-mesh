@@ -69,6 +69,11 @@ export default function orchestra(pi: ExtensionAPI) {
 
   // 一个工具调用对应一次 CLI 任务。使用 Pi 的并行工具执行，不维护第二个队列或选模器。
   let active = 0;
+  // Pi 正常返回时默认判为成功；在结果事件中标错，保留本机诊断。
+  pi.on("tool_result", event => {
+    if (event.toolName === "orchestra_sub" && (event.details as { subFailed?: boolean } | undefined)?.subFailed)
+      return { isError: true };
+  });
   pi.registerTool({
     name: "orchestra_sub", label: "Orchestra Sub",
     description: "在本项目通过本机 Orchestra 完整池派发一个独立无头任务。不是沙箱。任务写明目标、独占文件或只读范围、验收命令及预算。",
@@ -83,20 +88,13 @@ export default function orchestra(pi: ExtensionAPI) {
       active++;
       try {
         const args = [...flags, "--cwd", ctx.cwd, "--timeout", String(timeout), "--gateway-url", baseUrl];
-        const receipt = await new Promise<string>((resolve, reject) => {
+        const { stdout, stderr, error } = await new Promise<{
+          stdout: string; stderr: string; error: import("node:child_process").ExecFileException | null;
+        }>(resolve => {
           const child = execFile(cli, args, { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
             killSignal: "SIGINT" }, (err, stdout, stderr) => {
             signal?.removeEventListener("abort", cancel);
-            try {
-              const r = JSON.parse(stdout);
-              // CLI 验证各原生协议；这里仍要同时检查外层退出码和收据，不从模型自述判断。
-              if (err || r.status !== "success" || r.error || r.permission_denials?.length || r.is_error ||
-                  r.worker !== "pi" || r.native_cli !== "pi" || r.native_exit_code !== 0 || r.stop_reason !== "stop") {
-                reject(new Error(`Sub 未完成，不可自动重放：${stdout.slice(0, 16000)}`));
-              } else resolve(stdout.trim());
-            } catch {
-              reject(new Error(`Sub 无有效收据，执行状态未知，不可重放：${stderr.slice(0, 1024) || err?.code || "invalid JSON"}`));
-            }
+            resolve({ stdout, stderr, error: err });
           });
           // 让 Orchestra 以 KeyboardInterrupt 清理它自己启动的子进程。
           const cancel = () => child.kill("SIGINT");
@@ -104,7 +102,25 @@ export default function orchestra(pi: ExtensionAPI) {
           child.stdin!.on("error", () => { /* 早退错误由上面的 CLI 退出码与收据报告。 */ });
           child.stdin!.end(task);
         });
-        return { content: [{ type: "text", text: receipt }], details: {} };
+        let r: any;
+        const failure = (reason: string) => ({
+          content: [{ type: "text" as const, text: `Sub 未确认完成（${reason}），请核查实际产物，禁止重放。` }],
+          details: { subFailed: true, receipt: r, stderr, stdout: r === undefined ? stdout : undefined,
+            code: error?.code, signal: error?.signal }
+        });
+        try { r = JSON.parse(stdout); } catch { return failure("invalid_receipt"); }
+        if (r?.permission_denials?.length || r?.error?.code === "permission_denied")
+          return failure("permission_denied");
+        if (error) return failure("cli_failed");
+        if (r?.status !== "success" || r.error || r.is_error || r.worker !== "pi" ||
+            r.native_cli !== "pi" || r.native_exit_code !== 0 || r.stop_reason !== "stop" ||
+            (r.exit_code != null && r.exit_code !== 0) || r.descendants_at_exit ||
+            typeof r.response !== "string" || !r.response.trim()) return failure("contract_mismatch");
+        const { status, worker, native_cli, native_exit_code, stop_reason } = r;
+        const tool_errors = Number.isSafeInteger(r.tool_errors) && r.tool_errors >= 0 ? r.tool_errors : null;
+        const response = tool_errors === 0 || r.tool_errors === undefined ? r.response : "工具异常，已隔离自述，请核查产物，禁止重放。";
+        const report = { status, worker, native_cli, native_exit_code, stop_reason, tool_errors, response };
+        return { content: [{ type: "text", text: JSON.stringify(report) }], details: { receipt: r } };
       } finally { active--; }
     },
   });

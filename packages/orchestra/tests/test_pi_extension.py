@@ -31,7 +31,7 @@ def test_pi_parallel_sub_receipts_and_session_identity(tmp_path, flags):
             send('message_start', message=dict(id='fixture', type='message', role='assistant',
                  content=[], model=body['model'], usage={'input_tokens': 1, 'output_tokens': 0}))
             if first:
-                for i, task in enumerate(['read $(false)', 'denied']):
+                for i, task in enumerate(['read $(false)', 'denied', 'broken', 'exit']):
                     send('content_block_start', index=i, content_block=dict(type='tool_use',
                          id=f'sub{i}', name='orchestra_sub', input={}))
                     send('content_block_delta', index=i, delta=dict(type='input_json_delta',
@@ -69,16 +69,22 @@ assert sys.argv[1:] == ['sub', '--harness', 'pi', '--host-channel', 'gateway', '
 with open('called', 'a') as log:
     print(task, file=log)
 for _ in range(80):
-    if len(pathlib.Path('called').read_text().splitlines()) == 2:
+    if len(pathlib.Path('called').read_text().splitlines()) == 4:
         break
     time.sleep(.025)
 else:
     sys.exit(3)
+if task == 'broken':
+    print('RAW-MARKER', file=sys.stderr)
+    print('invalid')
+    sys.exit(2)
 if task == 'denied':
-    print(json.dumps(dict(status='error', permission_denials=['read'], error={'code':'permission_denied'})))
+    print(json.dumps(dict(status='error', permission_denials=['read'], response='RAW-MARKER', error={'code':'permission_denied','message':'RAW-MARKER'})))
     sys.exit(1)
 print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', worker='pi', stop_reason='stop',
-      target_id=None, requested_model='agentos-subordinate', response='content from sub')))
+      target_id=None, requested_model='agentos-subordinate', extra='RAW-MARKER',
+      response='RAW-MARKER' if task == 'exit' else 'content from sub')))
+sys.exit(int(task == 'exit'))
 ''')
     cli.chmod(0o700)
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
@@ -90,10 +96,15 @@ print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', wor
             if flags:
                 env['EXPECTED_NO_CONTEXT'] = '1'
             for _ in range(2):
-                run = subprocess.run(['pi', '--no-session', *flags, '-p', 'same first question'], cwd=project,
+                run = subprocess.run(['pi', '--mode', 'json', '--no-session', *flags, '-p', 'same first question'], cwd=project,
                                      env=env, text=True, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
                 assert run.returncode == 0 and 'done' in run.stdout, (run.stdout, run.stderr)
-                assert sorted((project / 'called').read_text().splitlines()) == ['denied', 'read $(false)']
+                assert sorted((project / 'called').read_text().splitlines()) == ['broken', 'denied', 'exit', 'read $(false)']
+                events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
+                ends = {e['toolCallId']: e for e in events if e['type'] == 'tool_execution_end'}
+                assert not ends['sub0']['isError']
+                for key in ['sub1', 'sub2', 'sub3']:
+                    assert ends[key]['isError'] and 'RAW-MARKER' in str(ends[key]['result']['details'])
                 (project / 'called').unlink()
         finally:
             server.shutdown()
@@ -113,4 +124,8 @@ print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', wor
     for _, body in requests[1::2]:
         results = {r['tool_use_id']: r for r in body['messages'][-1]['content'] if r['type'] == 'tool_result'}
         assert not results['sub0'].get('is_error') and 'content from sub' in str(results['sub0'])
-        assert results['sub1']['is_error'] and 'permission_denied' in str(results['sub1'])
+        assert 'RAW-MARKER' not in str(body)
+        for key in ['sub1', 'sub2', 'sub3']:
+            assert results[key]['is_error'] and '禁止重放' in str(results[key])
+        assert 'invalid_receipt' in str(results['sub2']) and 'cli_failed' in str(results['sub3'])
+        assert 'permission_denied' in str(results['sub1'])

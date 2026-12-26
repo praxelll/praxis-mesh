@@ -2,6 +2,8 @@
 
 适用于 Linux、Pi coding agent 0.73.1 和已配置的本机 Orchestra。Pi 保留会话、工具与项目规则；Orchestra 管理模型池与执行策略。不依赖 Pi 内建子代理。Super 通过 Orchestra 启动独立的 Pi 无头进程，叶子 Sub 不再派发。
 
+工具只将筛选后的结果或固定失败分类发给 Super；失败仍标为工具错误。完整收据、失败时的标准错误和无法解析的输出保存在本地工具 `details`，可能随会话落盘。分享日志前先脱敏。工具报错时不转发子任务自述，须自行核查产物。
+
 ## 安装与撤回
 
 1. 确认 `~/.local/bin/orchestra url` 返回所选本机实例的 `http://127.0.0.1:端口`，Super 池已通过 Messages 验收。确认 `orchestra sub --harness pi --host-channel gateway --dispatch-plan` 的顺序与预算。计划不会验证额度。**扩展拥有本机用户权限**，只在可信目录使用；确认现有池的费用与权限符合要求。
