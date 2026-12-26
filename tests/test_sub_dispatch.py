@@ -26,9 +26,21 @@ def setup(tmp_path, monkeypatch):
     })
     script = tmp_path / "synthetic-child.py"
     script.write_text('''
-import json, sys
+import json, re, sys, time
 from pathlib import Path
 prompt = sys.stdin.read()
+barrier = re.search(r"barrier-([a-z]+)", prompt)
+if barrier:
+    # 两个叶子都到达后才各自成功；串行执行会在首个叶子处超时失败。
+    Path("arrived-" + barrier.group(1)).write_text(prompt)
+    deadline = time.monotonic() + 20
+    while len(list(Path(".").glob("arrived-*"))) < 2:
+        if time.monotonic() > deadline:
+            print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "barrier"}))
+            sys.exit(1)
+        time.sleep(0.02)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done"}))
+    sys.exit(0)
 tag = "alpha" if "生成 alpha.txt" in prompt else "beta" if "生成 beta.txt" in prompt else "once"
 if "fail-me" in prompt:
     print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "failed"}))
@@ -256,3 +268,91 @@ def test_lifecycle_rejects_non_super_before_registering_or_claiming(setup):
     assert platform.organization.store.connection.execute(
         "SELECT COUNT(*) FROM appointments"
     ).fetchone()[0] == 0
+
+
+def test_dispatch_subs_runs_sibling_leaves_concurrently(setup):
+    platform, workspace, organization, project, _ = setup
+    _, appointment, execution = _parent(platform, workspace, organization)
+    result = platform.dispatch_subs(execution.id, appointment.token, [
+        {"key": "leaf-x", "goal": "barrier-x", "acceptance": ["x 到达"], "files": ["./src/x.py"]},
+        {"key": "leaf-y", "goal": "barrier-y", "acceptance": ["y 到达"], "heavy": True},
+    ])
+
+    assert result["all_succeeded"] is True
+    assert [(row["key"], row["status"]) for row in result["results"]] == [
+        ("leaf-x", "succeeded"), ("leaf-y", "succeeded")]
+    rows = {row["key"]: row for row in platform.subtasks(execution.id, appointment.token)}
+    assert rows["leaf-x"]["files"] == ["src/x.py"] and rows["leaf-x"]["heavy"] is False
+    assert rows["leaf-y"]["files"] is None and rows["leaf-y"]["heavy"] is True
+    x_prompt = (project / "arrived-x").read_text()
+    assert "只可修改 exclusive_files" in x_prompt and "src/x.py" in x_prompt
+    assert "只读" in (project / "arrived-y").read_text()
+    assert "唯一的重作业" in (project / "arrived-y").read_text()
+
+
+@pytest.mark.parametrize("jobs, message", [
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "files": ["src"]},
+      {"key": "b", "goal": "g", "acceptance": ["ok"], "files": ["src/x.py"]}], "写入范围冲突"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "heavy": True},
+      {"key": "b", "goal": "g", "acceptance": ["ok"], "heavy": True}], "重作业"),
+    ([{"key": str(i), "goal": "g", "acceptance": ["ok"]} for i in range(5)], "1–4"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "files": ["/etc/passwd"]}], "工作区内"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "files": ["a/../../b"]}], "工作区内"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "heavy": "yes"}], "bool"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "model": "x"}], "未知字段"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"]}, {"key": "a", "goal": "h", "acceptance": ["ok"]}], "重复"),
+])
+def test_dispatch_subs_rejects_whole_batch_before_any_launch(setup, jobs, message):
+    platform, workspace, organization, _, factory_calls = setup
+    _, appointment, execution = _parent(platform, workspace, organization)
+    with pytest.raises(ValueError, match=message):
+        platform.dispatch_subs(execution.id, appointment.token, jobs)
+    assert platform.subtasks(execution.id, appointment.token) == []
+    assert factory_calls == []
+
+
+def test_inflight_leaf_capacity_and_scope_are_enforced_at_registration(setup):
+    platform, workspace, organization, _, _ = setup
+    _, appointment, execution = _parent(platform, workspace, organization)
+    service = platform.organization
+    service.create_subtask(execution.id, appointment.token, key="w", goal="g", acceptance=["ok"],
+                           files=["pkg"], heavy=True)
+    with pytest.raises(ValueError, match="写入范围冲突"):
+        service.create_subtask(execution.id, appointment.token, key="c", goal="g", acceptance=["ok"],
+                               files=["pkg/mod.py"])
+    with pytest.raises(ValueError, match="重作业"):
+        service.create_subtask(execution.id, appointment.token, key="h", goal="g", acceptance=["ok"], heavy=True)
+    for key in ("r1", "r2", "r3"):
+        service.create_subtask(execution.id, appointment.token, key=key, goal="g", acceptance=["ok"])
+    with pytest.raises(ValueError, match="并发额度不足"):
+        service.create_subtask(execution.id, appointment.token, key="r4", goal="g", acceptance=["ok"])
+    service.fail_subtask(execution.id, appointment.token, "r1", {"type": "x", "message": "终态释放额度"})
+    service.create_subtask(execution.id, appointment.token, key="r4", goal="g", acceptance=["ok"])
+
+
+def test_legacy_task_run_still_blocks_leaves(setup):
+    platform, workspace, organization, _, factory_calls = setup
+    parent, appointment, execution = _parent(platform, workspace, organization)
+    with platform.store.transaction() as db:
+        db.execute("INSERT INTO runs(id,task_id,runtime,status,created_at,updated_at) "
+                   "VALUES('legacy',?,'orchestra','running',0,0)", (parent.id,))
+    with pytest.raises(ValueError, match="活跃运行"):
+        platform.dispatch_sub(execution.id, appointment.token, key="leaf", goal="g", acceptance=["ok"])
+    assert platform.subtasks(execution.id, appointment.token)[0]["status"] == "failed"
+    assert [row[0] for row in platform.store.connection.execute(
+        "SELECT id FROM runs WHERE task_id=?", (parent.id,))] == ["legacy"]
+
+
+def test_v8_database_upgrades_single_run_index_in_place(tmp_path):
+    import sqlite3
+    home = tmp_path / "old"
+    Platform(home).close()
+    with sqlite3.connect(home / "platform.sqlite3") as db:
+        db.execute("DROP INDEX one_run_per_leaf")
+        db.execute("DROP INDEX one_active_run")
+        db.execute("CREATE UNIQUE INDEX one_active_run ON runs(task_id) WHERE status IN ('pending','running')")
+    with Platform(home) as platform:
+        indexes = dict(platform.store.connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE name IN ('one_active_run','one_run_per_leaf')"))
+    assert "subtask_id IS NULL" in indexes["one_active_run"]
+    assert set(indexes) == {"one_active_run", "one_run_per_leaf"}

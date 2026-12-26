@@ -103,15 +103,16 @@ class TaskManager:
         return [self.get_run(row[0]) for row in self.store.connection.execute("SELECT id FROM runs WHERE task_id=? ORDER BY created_at,id", (task_id,))]
 
     def create_run(self, task_id: str, runtime: str, *, resume: bool = False, touch_workspace: bool = True,
-                   execution_id=None, token=None, subtask: bool = False) -> Run:
-        if type(touch_workspace) is not bool or type(subtask) is not bool:
-            raise ValueError("touch_workspace/subtask 必须是明确 bool")
+                   execution_id=None, token=None, subtask_key=None) -> Run:
+        if type(touch_workspace) is not bool:
+            raise ValueError("touch_workspace 必须是明确 bool")
+        subtask = subtask_key is not None
         runtime, now = text(runtime, "runtime"), time.time()
         run_id = new_id("run")
         with self.store.atomic() as db:
             task = self.get(task_id)
+            from .organization import OrganizationService
             if task.owner_role_id is not None:
-                from .organization import OrganizationService
                 if execution_id is None:
                     raise PermissionError("角色任务必须通过有效 Execution 执行，不能绕过任职")
                 execution = OrganizationService(self.store)._execution(execution_id, token)
@@ -121,12 +122,23 @@ class TaskManager:
                     raise PermissionError("父 Execution 已绑定顶层 Runtime，不能再挂接子 Run")
             if task.status in {"succeeded", "done"} or (task.status in TERMINAL_TASK and not resume):
                 raise ValueError("任务已终结；失败或取消只能显式恢复，已验收成功须创建新任务")
-            if db.execute("SELECT 1 FROM runs WHERE task_id=? AND status IN ('pending','running')", (task_id,)).fetchone():
+            leaf_id = None
+            if subtask:
+                if task.owner_role_id is None or runtime != 'orchestra':
+                    raise PermissionError('子 Run 必须属于已授权的 Orchestra 角色任务')
+                leaf_id = OrganizationService(self.store).mark_subtask_running(
+                    execution_id, token, subtask_key, run_id)
+            # 只放行同一有效 Execution 已登记的兄弟叶子。检查与 INSERT 共用写事务。
+            if db.execute("SELECT 1 FROM runs r LEFT JOIN internal_executors i ON r.subtask_id=i.id "
+                          "WHERE r.task_id=? AND r.status IN ('pending','running') "
+                          "AND (? IS NULL OR i.execution_id IS NOT ? OR i.status!='active')",
+                          (task_id, leaf_id, execution_id)).fetchone():
                 raise ValueError("任务已有活跃运行，不能重复启动")
             unmet = db.execute("SELECT d.source_task_id FROM task_dependencies d JOIN tasks t ON t.id=d.source_task_id WHERE d.task_id=? AND t.status NOT IN ('succeeded','done')", (task_id,)).fetchall()
             if unmet:
                 raise ValueError("显式任务依赖尚未交付：" + ", ".join(row[0] for row in unmet))
-            db.execute("INSERT INTO runs(id,task_id,runtime,status,created_at,updated_at) VALUES(?,?,?,'pending',?,?)", (run_id, task_id, runtime, now, now))
+            db.execute("INSERT INTO runs(id,task_id,runtime,status,created_at,updated_at,subtask_id) "
+                       "VALUES(?,?,?,'pending',?,?,?)", (run_id, task_id, runtime, now, now, leaf_id))
             if task.owner_role_id is not None and not subtask:
                 db.execute("UPDATE executions SET run_id=?,cleanup='active',updated_at=? WHERE id=?", (run_id, now, execution_id))
             db.execute("UPDATE tasks SET status='running',updated_at=? WHERE id=?", (now, task_id))

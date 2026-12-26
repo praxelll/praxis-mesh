@@ -748,8 +748,10 @@ def main(argv=None):
             result = dispatch(args, platform)
             if result is not None:
                 output(result)
-            organization_run = (args.command in {"organization", "org"}
-                                and args.org_action == "execution" and args.org_operation == "run")
+            execution_command = args.command in {"organization", "org"} and args.org_action == "execution"
+            if execution_command and args.org_operation == "dispatch-batch" and not result["all_succeeded"]:
+                return 2
+            organization_run = execution_command and args.org_operation in {"run", "dispatch"}
             if (args.command in {"run", "run-adaptive"} or organization_run) and result.status != "succeeded":
                 return 2
             onboarding = (args.command == "workspace" and

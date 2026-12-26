@@ -239,4 +239,6 @@ def test_v3_migration_does_not_assign_old_tasks_or_import_deployment(tmp_path):
         assert p.tasks.get('old-t').owner_role_id is None
         assert p.organization.list() == []
         assert len(p.store.connection.execute('PRAGMA table_info(tasks)').fetchall()) == 10
-        assert len(p.store.connection.execute('PRAGMA table_info(runs)').fetchall()) == 9
+        run_columns = [row[1] for row in p.store.connection.execute('PRAGMA table_info(runs)')]
+        # 仅新增可空 subtask_id 绑定叶子；旧 Run 为 NULL，仍按整任务独占。
+        assert len(run_columns) == 10 and run_columns[-1] == 'subtask_id'

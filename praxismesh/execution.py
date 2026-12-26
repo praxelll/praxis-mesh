@@ -380,9 +380,7 @@ class ExecutionCoordinator:
                 if db.execute("SELECT 1 FROM run_attempts WHERE grant_id=?", (grant.grant_id,)).fetchone():
                     raise CommandConflict("授权已消费")
                 run = self.platform.tasks.create_run(task_id, runtime, resume=session_id is not None,
-                                                     execution_id=execution_id, token=token, subtask=subtask)
-                if subtask:
-                    self.platform.organization.mark_subtask_running(execution_id, token, subtask_key, run.id)
+                                                     execution_id=execution_id, token=token, subtask_key=subtask_key)
                 attempt = RunAttempt(task_id, grant.grant_id, runtime, run_id=run.id,
                                      resumed_from_attempt_id=resume_from_attempt_id)
                 db.execute("INSERT INTO run_attempts(id,task_id,grant_id,run_id,runtime,status,created_at,"

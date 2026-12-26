@@ -123,7 +123,8 @@ def needs_protocol_upgrade(db):
                 'run_attempt_task_match_insert', 'run_attempt_task_match_update'}
     bindings = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE tbl_name IN ('run_attempts','protocol_observations')")}
-    return (not {'command_id', 'execution_id', 'resumed_from_attempt_id'} <= attempts
+    return (not db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='one_run_per_leaf'").fetchone()
+            or not {'command_id', 'execution_id', 'resumed_from_attempt_id'} <= attempts
             or 'execution_id' not in grants or not required <= bindings or _has_global_fencing_unique(db))
 
 
@@ -221,4 +222,11 @@ def migrate(db, version=3):
     for column in ('command_id', 'grant_id', 'run_id'):
         db.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS attempt_by_{column} ON run_attempts({column})')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS observation_position ON protocol_observations(attempt_id,cursor)')
+    # v8 增量绑定：旧 Run（包括迁移时仍在运行的）一律保守地占用整任务。
+    if 'subtask_id' not in {row[1] for row in db.execute('PRAGMA table_info(runs)')}:
+        db.execute('ALTER TABLE runs ADD COLUMN subtask_id TEXT REFERENCES internal_executors(id)')
+    db.execute('DROP INDEX IF EXISTS one_active_run')
+    db.execute("CREATE UNIQUE INDEX one_active_run ON runs(task_id) "
+               "WHERE subtask_id IS NULL AND status IN ('pending','running')")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_leaf ON runs(subtask_id) WHERE subtask_id IS NOT NULL')
     db.execute('PRAGMA user_version=8')

@@ -358,3 +358,16 @@ def test_http_background_launch_failure_is_persistent_and_not_reported_as_task_s
     assert failure["workspace_id"] == workspace["id"] and failure["task_id"] == task["id"]
     assert history["executions"][0]["status"] != "done"
     assert client.get(f"/api/tasks/{task['id']}/runs").json()["runs"] == []
+
+
+def test_http_dispatch_batch_requires_execute_and_uses_platform_checks(setup):
+    client, workspace, org, role, agent = setup
+    post(client, f"/roles/{role['id']}/tasks", {"workspace_id": workspace["id"], "goal": "协调", "acceptance": ["完成"]})
+    appointment = post(client, f"/agents/{agent['id']}/appointments", {"role_id": role["id"], "ttl": 120})
+    execution = post(client, f"/appointments/{appointment['id']}/claim", {"token": appointment["token"]})
+    path = f"/api/executions/{execution['id']}/dispatch-batch"
+    jobs = [{"key": "a", "goal": "读 A", "acceptance": ["报告"]}]
+    assert client.post(path, json={"token": appointment["token"], "jobs": jobs}).status_code == 403
+    assert client.post(path, json={"token": appointment["token"], "jobs": [], "execute": True}).status_code == 422
+    rejected = client.post(path, json={"token": appointment["token"], "jobs": jobs, "execute": True})
+    assert rejected.status_code == 400 and "orchestra" in rejected.text

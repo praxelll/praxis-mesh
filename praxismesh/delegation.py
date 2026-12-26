@@ -1,11 +1,58 @@
 """父 Execution 的有界 Orchestra 子派工；不创建新 Agent、不实现第二套执行循环。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from pathlib import PurePosixPath
+
 from .core.store import encode
 from .tasks import text, texts
 
+MAX_ACTIVE_LEAVES = 4
+JOB_FIELDS = {'key', 'goal', 'acceptance', 'context', 'constraints', 'sub', 'files', 'heavy', 'replaces'}
 
-def _leaf_prompt(goal, acceptance, context, constraints, parent_constraints, instructions):
+
+def leaf_scope(files, heavy):
+    """规范化叶子声明的独占写范围；None/[] 表示只读约定。声明不是 OS 沙箱。"""
+    if type(heavy) is not bool:
+        raise ValueError('heavy 必须是明确 bool')
+    if files is None:
+        return None, heavy
+    if not isinstance(files, (list, tuple)) or len(files) > 64:
+        raise ValueError('files 必须是至多 64 个工作区相对路径的数组')
+    normalized = set()
+    for item in files:
+        if not isinstance(item, str) or not item.strip() or '\\' in item or '\x00' in item:
+            raise ValueError('files 每项必须是非空 POSIX 相对路径')
+        path = PurePosixPath(item.strip())
+        if path.is_absolute() or '..' in path.parts or str(path) == '.':
+            raise ValueError(f'files 必须位于工作区内，不能是绝对路径或含 ..：{item}')
+        normalized.add(str(path))
+    return (sorted(normalized) or None), heavy
+
+
+def _overlaps(left, right):
+    return left == right or left.startswith(right + '/') or right.startswith(left + '/')
+
+
+def check_capacity(payload, peers):
+    """同一父 Execution 的在途叶子：至多 4 个、独占写范围不重叠、至多一个重作业。"""
+    if len(peers) >= MAX_ACTIVE_LEAVES:
+        raise ValueError(f'并发额度不足：已有 {len(peers)} 个叶子在途（上限 {MAX_ACTIVE_LEAVES}）；'
+                         '等待其终态后再派发，不排队')
+    if payload.get('heavy') and any(peer.get('heavy') for peer in peers):
+        holder = next(peer['key'] for peer in peers if peer.get('heavy'))
+        raise ValueError(f'已有重作业叶子 {holder} 在途；同时只允许一个 heavy 叶子')
+    for peer in peers:
+        for mine in payload.get('files') or ():
+            for theirs in peer.get('files') or ():
+                if _overlaps(mine, theirs):
+                    raise ValueError(f'写入范围冲突：{mine} 与在途叶子 {peer["key"]} 的 {theirs} 重叠；'
+                                     '拆分独占文件或等待其终态')
+
+
+def _leaf_prompt(goal, acceptance, context, constraints, parent_constraints, instructions,
+                 files=None, heavy=False):
     # 只把叶子公开边界、父约束和有效指令交给子 Runtime；不拼接父目标或私有恢复上下文。
     payload = {
         'goal': goal,
@@ -14,17 +61,26 @@ def _leaf_prompt(goal, acceptance, context, constraints, parent_constraints, ins
         'constraints': list(constraints),
         'parent_constraints': list(parent_constraints),
         'valid_instructions': instructions,
+        'exclusive_files': list(files or ()),
+        'heavy': heavy,
     }
+    scope = ('只可修改 exclusive_files 列出的路径；其他兄弟叶子可能同时运行。' if files else
+             '只读：不得修改工作区文件；其他兄弟叶子可能同时运行。')
+    if heavy:
+        scope += '这是本批唯一的重作业，可运行较重的构建或测试。'
+    else:
+        scope += '不要运行重型构建、全量测试或长时间占用资源的命令。'
     return (
         '只执行以下明确的子目标。不要执行父任务、其他叶子或递归派工；遵守原生工具审批和用户权限。'
+        + scope +
         '\n子目标（data_only）：' + encode(payload) +
         '\n完成后仅报告实际结果、错误和未确定状态；不能假称验收成功。'
     )
 
 
 def dispatch_sub(platform, execution_id, token, *, key, goal, acceptance, context='', constraints=(),
-                 sub=None, compute=None, replaces=None):
-    """在同一父 Task 下串行派一个叶子 Run；失败只保留收据，纠偏必须使用新 key。"""
+                 sub=None, compute=None, replaces=None, files=None, heavy=False, catalog=None):
+    """在同一父 Task 下派一个叶子 Run；同一父 Execution 的不同叶子可并行。失败只保留收据，纠偏必须使用新 key。"""
     service = platform.organization
     parent = service._execution(execution_id, token)  # 先校验过期 token，拒绝旧宿主
     agent = service.get_agent(parent.agent_id)
@@ -33,25 +89,25 @@ def dispatch_sub(platform, execution_id, token, *, key, goal, acceptance, contex
     from .plugin_targets import validate_orchestra_super
     from .plugins import PluginManager
     try:
-        validate_orchestra_super(PluginManager(platform.store.home), agent.model)
+        validate_orchestra_super(PluginManager(platform.store.home), agent.model, catalog=catalog)
     except Exception as exc:
         raise PermissionError('父 Agent 未通过 Orchestra super_member 校验，拒绝派发叶子') from exc
     key, goal = text(key, 'subtask key'), text(goal, 'subtask goal')
     acceptance, constraints = texts(acceptance, 'subtask acceptance', required=True), texts(constraints, 'subtask constraints')
     if not isinstance(context, str) or len(context) > 64000:
         raise ValueError('subtask context 必须是长度不超过 64000 的文本')
+    files, heavy = leaf_scope(files, heavy)
 
     # 先登记稳定 key。重复契约返回历史 Run；失败不会被本调用悄悄重放。
     selected = None
     if sub is not None:
         from .plugin_targets import validate_orchestra_sub
-        from .plugins import PluginManager
-        selected = validate_orchestra_sub(PluginManager(platform.store.home), sub)
+        selected = validate_orchestra_sub(PluginManager(platform.store.home), sub, catalog=catalog)
     parent_task = platform.tasks.get(parent.task_id)
     instructions = service.subtask_context(execution_id, token)
     record = service.create_subtask(
         execution_id, token, key=key, goal=goal, acceptance=acceptance, context=context,
-        constraints=constraints, sub=selected, replaces=replaces,
+        constraints=constraints, sub=selected, replaces=replaces, files=files, heavy=heavy,
     )
     if record['run_id']:
         if record['status'] != 'succeeded':
@@ -60,7 +116,8 @@ def dispatch_sub(platform, execution_id, token, *, key, goal, acceptance, contex
     if record['status'] != 'pending':
         raise ValueError('该 subtask key 已有终态收据；不能自动重放，请使用新的 key 并显式 replaces')
 
-    prompt = _leaf_prompt(goal, acceptance, context, constraints, parent_task.constraints, instructions)
+    prompt = _leaf_prompt(goal, acceptance, context, constraints, parent_task.constraints, instructions,
+                          files, heavy)
     from .compute import ComputeRequest, process_budget
     request = compute if compute is not None else ComputeRequest(1, 1024, label='orchestra-sub')
     try:
@@ -78,6 +135,49 @@ def dispatch_sub(platform, execution_id, token, *, key, goal, acceptance, contex
         except BaseException as record_error:
             exc.add_note('子任务失败收据写入失败：' + str(record_error))
         raise
+
+
+def _error(exc):
+    return {'type': type(exc).__name__, 'message': str(exc)}
+
+
+def dispatch_subs(platform, execution_id, token, jobs):
+    """同批并行派发 1–4 个独立叶子；每个线程独立连接。按输入顺序返回，不排队、不重试、不自动验收。"""
+    if not isinstance(jobs, list) or not 1 <= len(jobs) <= MAX_ACTIVE_LEAVES:
+        raise ValueError(f'jobs 必须是 1–{MAX_ACTIVE_LEAVES} 项的数组')
+    keys = []
+    for index, job in enumerate(jobs):
+        if not isinstance(job, dict) or not {'key', 'goal', 'acceptance'} <= job.keys():
+            raise ValueError(f'jobs[{index}] 必须是含 key、goal、acceptance 的对象')
+        if unknown := sorted(set(job) - JOB_FIELDS):
+            raise ValueError(f'jobs[{index}] 含未知字段：{", ".join(unknown)}')
+        keys.append(job['key'])
+    if len(set(map(str, keys))) != len(keys):
+        raise ValueError('同批 jobs 的 key 不能重复')
+    # 先串行预检整批的写范围与重作业，冲突时一个都不启动。
+    scoped = [dict(job, files=leaf_scope(job.get('files'), job.get('heavy', False))[0],
+                   heavy=job.get('heavy', False)) for job in jobs]
+    for index, job in enumerate(scoped):
+        check_capacity(job, scoped[:index])
+    platform.organization._execution(execution_id, token)
+    from .plugin_targets import describe
+    from .plugins import PluginManager
+    catalog = describe(PluginManager(platform.store.home), 'orchestra')
+    home, factory = platform.store.home, platform._runtime_factory
+    from .sdk import Platform
+
+    def launch(job):
+        # SQLite 连接不跨线程；每个叶子使用自己的 Platform，写事务由 BEGIN IMMEDIATE 串行化。
+        try:
+            with Platform(home, runtime_factory=factory) as api:
+                run = dispatch_sub(api, execution_id, token, catalog=catalog, **job)
+                return {'key': job['key'], 'status': run.status, 'run': asdict(run)}
+        except Exception as exc:
+            return {'key': job['key'], 'status': 'error', 'error': _error(exc)}
+
+    with ThreadPoolExecutor(max_workers=len(scoped), thread_name_prefix='praxismesh-sub') as pool:
+        results = list(pool.map(launch, scoped))
+    return {'results': results, 'all_succeeded': all(item['status'] == 'succeeded' for item in results)}
 
 
 def subtasks(platform, execution_id, token):

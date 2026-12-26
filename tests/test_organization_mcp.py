@@ -372,3 +372,23 @@ def test_cli_stdio_server_preserves_protocol_and_readonly_scope(scoped):
                 assert not result.structuredContent["execution_enabled"]
                 assert "execution_run" not in {tool.name for tool in (await session.list_tools()).tools}
     asyncio.run(check())
+
+
+def test_dispatch_batch_tool_requires_execute_and_reaches_platform_checks(scoped):
+    bound = {"execution_id": scoped["execution"].id, "token": scoped["appointment"].token,
+             "enable_execution": True}
+    jobs = [{"key": "a", "goal": "读 A", "acceptance": ["报告"]}]
+
+    async def check():
+        async with create_connected_server_and_client_session(server_for(scoped, **bound, access="read-only")) as session:
+            assert "execution_dispatch_batch" not in {tool.name for tool in (await session.list_tools()).tools}
+        async with create_connected_server_and_client_session(server_for(scoped, **bound)) as session:
+            refused = await session.call_tool("execution_dispatch_batch", {"jobs": jobs})
+            assert refused.isError and "execute=true" in refused.content[0].text
+            pinned = await session.call_tool("execution_dispatch_batch",
+                                             {"jobs": [dict(jobs[0], sub="x")], "execute": True})
+            assert pinned.isError and "默认 Sub 池" in pinned.content[0].text
+            # 夹具父 Agent 不是 Orchestra：经平台真实校验拒绝，而非在 MCP 层伪造结果。
+            rejected = await session.call_tool("execution_dispatch_batch", {"jobs": jobs, "execute": True})
+            assert rejected.isError and "orchestra" in rejected.content[0].text
+    asyncio.run(check())

@@ -210,6 +210,8 @@ class OrganizationService:
             'error': payload.get('error'),
             'model': payload.get('model'),
             'replaces': payload.get('replaces'),
+            'files': payload.get('files'),
+            'heavy': payload.get('heavy', False),
         }
 
     def _subtask_row(self, execution_id, key):
@@ -218,7 +220,8 @@ class OrganizationService:
             (execution_id, key),
         ).fetchone()
 
-    def create_subtask(self, execution_id, token, *, key, goal, acceptance, context='', constraints=(), sub=None, replaces=None):
+    def create_subtask(self, execution_id, token, *, key, goal, acceptance, context='', constraints=(),
+                       sub=None, replaces=None, files=None, heavy=False):
         """登记一个稳定 key 的叶子；登记本身不启动 Runtime，也不重放历史失败。"""
         key, goal = text(key, 'subtask key'), text(goal, 'subtask goal')
         acceptance, constraints = texts(acceptance, 'subtask acceptance', required=True), texts(constraints, 'subtask constraints')
@@ -230,17 +233,24 @@ class OrganizationService:
             replaces = text(replaces, 'replaces')
             if replaces == key:
                 raise ValueError('replaces 不能指向自身')
+        from .delegation import check_capacity, leaf_scope
+        files, heavy = leaf_scope(files, heavy)
         payload = {'key': key, 'goal': goal, 'acceptance': list(acceptance), 'context': context,
-                   'constraints': list(constraints), 'model': sub, 'replaces': replaces}
+                   'constraints': list(constraints), 'model': sub, 'replaces': replaces,
+                   'files': files, 'heavy': heavy}
         with self.store.atomic() as db:
             execution = self._execution(execution_id, token)
             existing = self._subtask_row(execution_id, key)
             if existing is not None:
                 current = self._subtask_record(existing)
-                comparable = {field: current.get(field) for field in ('key', 'goal', 'acceptance', 'context', 'constraints', 'model', 'replaces')}
-                if comparable != {field: payload[field] for field in comparable}:
+                if any(current[field] != value for field, value in payload.items()):
                     raise ValueError('相同 subtask key 的契约冲突；不能覆盖原叶子或重放失败')
+                if existing['status'] in {'pending', 'active'}:
+                    raise ValueError('此叶子已登记或在途，禁止重复启动')
                 return current
+            peers = db.execute("SELECT result_json FROM internal_executors WHERE execution_id=? "
+                               "AND kind='subtask' AND status IN ('pending','active')", (execution_id,))
+            check_capacity(payload, [json.loads(row[0]) for row in peers])
             if replaces is not None:
                 previous = self._subtask_row(execution_id, replaces)
                 if previous is None:
@@ -272,7 +282,7 @@ class OrganizationService:
             payload = json.loads(row['result_json']) | {'run_id': run_id}
             db.execute("UPDATE internal_executors SET status='active',result_json=? WHERE id=?",
                        (encode(payload), row['id']))
-        return self._subtask_record(self._row('internal_executors', row['id']))
+        return row['id']
 
     def fail_subtask(self, execution_id, token, key, error):
         if not isinstance(error, dict):

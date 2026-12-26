@@ -152,6 +152,10 @@ def configure(commands):
     execution_list = execution.add_parser("list")
     execution_list.add_argument("--task-id")
     execution_list.add_argument("--agent-id")
+    batch = execution.add_parser("dispatch-batch", help="同轮并行派发 1–4 个独立叶子；必须明确 --execute")
+    _execution(batch)
+    batch.add_argument("--jobs", type=Path, required=True, help="JSON 数组文件；每项含 key、goal、acceptance，可选独占 files（默认只读）")
+    batch.add_argument("--execute", action="store_true", help="明确允许执行本批叶子")
     dispatch_sub = execution.add_parser("dispatch", help="显式派发一个叶子 Sub；必须明确 --execute")
     _execution(dispatch_sub)
     dispatch_sub.add_argument("--key", required=True, help="稳定的叶子 key；失败重试不得改名")
@@ -161,6 +165,8 @@ def configure(commands):
     dispatch_sub.add_argument("--constraint", action="append", default=[])
     dispatch_sub.add_argument("--sub", help="目标 Sub；省略时使用 canonical 目标")
     dispatch_sub.add_argument("--replaces", help="被替代的失败叶子 key")
+    dispatch_sub.add_argument("--file", action="append", dest="files", help="可重复的独占写入路径；省略表示只读约定")
+    dispatch_sub.add_argument("--heavy", action="store_true", help="标记为重作业；同一父 Execution 同时只允许一个")
     dispatch_sub.add_argument("--execute", action="store_true", help="明确允许本次 Sub 执行")
     subtasks = execution.add_parser("subtasks", help="列出父 Execution 的叶子 Sub")
     _execution(subtasks)
@@ -501,13 +507,17 @@ def dispatch(args, platform):
                                        priority=args.priority, human=args.human, dependencies=args.dependency)
         return service.claim(args.appointment_id, args.token, task_id=args.task_id)
     if action == "execution":
+        if operation == "dispatch-batch":
+            if not args.execute:
+                raise PermissionError("execution dispatch-batch 需要明确 --execute")
+            return platform.dispatch_subs(args.execution_id, args.token, _json_value(args.jobs))
         if operation == "dispatch":
             if not args.execute:
                 raise PermissionError("execution dispatch 需要明确 --execute")
             return platform.dispatch_sub(
                 args.execution_id, args.token, key=args.key, goal=args.goal,
                 acceptance=args.accept, context=args.context, constraints=args.constraint,
-                sub=args.sub, replaces=args.replaces,
+                sub=args.sub, replaces=args.replaces, files=args.files, heavy=args.heavy,
             )
         if operation == "subtasks":
             return platform.subtasks(args.execution_id, args.token)

@@ -283,11 +283,16 @@ class Platform:
                                   idempotency_key=idempotency_key, **runtime_options)
 
     def dispatch_sub(self, execution_id, token, *, key, goal, acceptance, context='', constraints=(),
-                     sub=None, compute=None, replaces=None):
+                     sub=None, compute=None, replaces=None, files=None, heavy=False):
         from .delegation import dispatch_sub
         return dispatch_sub(self, execution_id, token, key=key, goal=goal, acceptance=acceptance,
                             context=context, constraints=constraints, sub=sub, compute=compute,
-                            replaces=replaces)
+                            replaces=replaces, files=files, heavy=heavy)
+
+    def dispatch_subs(self, execution_id, token, jobs):
+        """同批并行，按输入顺序返回每个叶子的实际结果；不自动验收或重试。"""
+        from .delegation import dispatch_subs
+        return dispatch_subs(self, execution_id, token, jobs)
 
     def subtasks(self, execution_id, token):
         return self.organization.subtasks(execution_id, token)

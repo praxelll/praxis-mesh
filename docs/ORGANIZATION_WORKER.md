@@ -12,6 +12,13 @@ praxismesh org execution dispatch EXECUTION_ID TOKEN \
   --accept '结论可复现' --accept '不修改源码' \
   --context '只读调查' --constraint '禁止实现' --sub <SUB_TARGET_ID> --execute
 
+# 独立叶子同轮并行（1–4 个）：每项 key/goal/acceptance，可选独占 files（省略即只读）与 heavy。
+cat > jobs.json <<'JSON'
+[{"key": "leaf-read", "goal": "调查入口", "acceptance": ["结论可复现"]},
+ {"key": "leaf-fix", "goal": "修复解析", "acceptance": ["定向测试通过"], "files": ["pkg/parse.py"], "heavy": true}]
+JSON
+praxismesh org execution dispatch-batch EXECUTION_ID TOKEN --jobs jobs.json --execute
+
 # 查看叶子，逐项提交实际证据，再结束父 Execution。
 praxismesh org execution subtasks EXECUTION_ID TOKEN
 praxismesh org execution accept-sub EXECUTION_ID TOKEN \
@@ -20,6 +27,8 @@ praxismesh org execution finish EXECUTION_ID TOKEN done --evidence ./parent-evid
 ```
 
 `--sub` 省略时使用 canonical Sub；新版 Orchestra 插件的专用入口需要 `--sub-only`，避免回落到 Super。Sub 不递归、不再派工。失败只能修复或用新 key 显式替代（例如 `--replaces leaf-research`），不能把失败切成 Super，也不能重放原 key。所有叶子都逐项验收后，Super 才能 `execution finish` 父 Execution。
+
+同一父 Execution 的不同叶子可以并行：`dispatch-batch` 用独立连接同时启动并按输入顺序返回各自真实终态（任一未成功则退出码 2），HTTP 为 `POST /api/executions/{id}/dispatch-batch`（`execute: true`），MCP 为执行模式下的 `execution_dispatch_batch`。单个 `dispatch` 也可用 `--file`/`--heavy` 声明范围。在途叶子至多 4 个，声明的独占 files 不得重叠，heavy 同时至多一个；违反时整批在启动前被拒绝，不排队、不重试、不自动验收。files 是协作约定，不是 OS 沙箱。
 
 入口复用现有 `OrganizationLifecycle` 与 `Platform`，不新建队列、守护进程、重试器或模型路由。没有合适工作时返回空闲，不制造任务，也不构造 Runtime。原生审批、业务执行授权和模型池保持不变；非组织框架继续使用各自独立入口。
 

@@ -46,6 +46,11 @@ class TokenInput(Input):
     token: int = Field(ge=1, strict=True)
 
 
+class DispatchBatchInput(TokenInput):
+    execute: StrictBool = False
+    jobs: list[dict] = Field(min_length=1, max_length=4)
+
+
 class HeartbeatInput(TokenInput):
     ttl: float = Field(default=60, gt=0, le=86400, allow_inf_nan=False)
 
@@ -436,6 +441,14 @@ def install_organization_api(app, platform, *, resolver=None, services=None):
         return {"execution_id": execution_id, "dispatch_requested": True,
                 "status": "pending", "task_succeeded": False,
                 "detail": "仅已请求后台运行；实际启动、权限、进程结果与用户验收分别记录"}
+
+    @router.post("/executions/{execution_id}/dispatch-batch")
+    def dispatch_batch(execution_id: str, body: DispatchBatchInput):
+        # 同步返回每个叶子的真实终态；FastAPI 在线程池执行，叶子各自独立连接并行运行。
+        if not body.execute:
+            raise PermissionError("并行派发叶子会启动 Runtime，须明确 execute=true")
+        with platform() as service:
+            return service.dispatch_subs(execution_id, body.token, body.jobs)
 
     @router.post("/executions/{execution_id}/checkpoint")
     def checkpoint(execution_id: str, body: CheckpointInput):

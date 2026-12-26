@@ -234,6 +234,22 @@ def create_server(home=None, *, workspace_id: str, role_id: str, execution_id=No
                 scoped_execution(api, active=True)
                 return api.organization.resolve_effect(execution_id, token, operation_key, status, evidence)
 
+        # 不能把宿主的只读、恢复或特定 Runtime 参数悄悄降级为默认的叶子启动。
+        if access == 'read-write' and session_id is None and not options:
+            def dispatch(jobs):
+                with platform() as api:
+                    scoped_execution(api, active=True)
+                    return api.dispatch_subs(execution_id, token, jobs)
+
+            @server.tool()
+            async def execution_dispatch_batch(jobs: list[dict[str, Any]], execute: bool = False) -> dict[str, Any]:
+                """明确 execute=true 后并行派发 1–4 个独立叶子。每项 key、goal、acceptance 数组；files 默认只读约定，非沙箱。不重放。"""
+                if execute is not True:
+                    raise PermissionError('须明确 execute=true')
+                if any('sub' in job for job in jobs):
+                    raise PermissionError('MCP 只能使用宿主默认 Sub 池，不能指定目标')
+                return await asyncio.to_thread(dispatch, jobs)
+
         def execute(timeout):
             if not run_lock.acquire(blocking=False):
                 raise ValueError("本服务已有 Runtime 调用；不排队或自动重放")

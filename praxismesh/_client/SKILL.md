@@ -32,12 +32,21 @@ praxismesh org lifecycle start /path/to/project orchestra --model <SUPER_TARGET_
 
 认领后，Super 只做调查、拆分和独立运行验证，禁止亲自做任何具体实现（哪怕一行）。把目标拆成一个或多个稳定 key 的叶子，逐项派给 Sub；Sub 不递归、不再派工。`--sub` 省略时走 canonical Sub；调用新版 Orchestra 插件的专用入口时用 `--sub-only`，避免插件回落到 Super。失败只能修复或替换失败叶子，不能把失败切成 Super，也不要重放已使用的 key。
 
+互不依赖的叶子用 `dispatch-batch` 同轮并行，不要逐个串行等待。同一父 Execution 的不同叶子可以并行：`dispatch-batch` 用独立连接同时启动并按输入顺序返回各自真实终态（任一未成功则退出码 2），HTTP 为 `POST /api/executions/{id}/dispatch-batch`（`execute: true`），MCP 为执行模式下的 `execution_dispatch_batch`。单个 `dispatch` 也可用 `--file`/`--heavy` 声明范围。在途叶子至多 4 个，声明的独占 files 不得重叠，heavy 同时至多一个；违反时整批在启动前被拒绝，不排队、不重试、不自动验收。files 是协作约定，不是 OS 沙箱。
+
 ```bash
 # 叶子只在明确 --execute 时派发；每个 --accept/--constraint 可重复
 praxismesh org execution dispatch EXECUTION_ID TOKEN \
   --key leaf-research --goal '调查现有入口' \
   --accept '给出可复现结论' --accept '不修改源码' \
   --context '只读调查' --constraint '禁止实现' --sub <SUB_TARGET_ID> --execute
+
+# 独立叶子同轮并行（1–4 个）：每项 key/goal/acceptance，可选独占 files（省略即只读）与 heavy。
+cat > jobs.json <<'JSON'
+[{"key": "leaf-read", "goal": "调查入口", "acceptance": ["结论可复现"]},
+ {"key": "leaf-fix", "goal": "修复解析", "acceptance": ["定向测试通过"], "files": ["pkg/parse.py"], "heavy": true}]
+JSON
+praxismesh org execution dispatch-batch EXECUTION_ID TOKEN --jobs jobs.json --execute
 
 # 查看父 Execution 下的叶子；失败时保留真实状态
 praxismesh org execution subtasks EXECUTION_ID TOKEN
