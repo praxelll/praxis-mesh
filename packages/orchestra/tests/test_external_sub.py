@@ -139,7 +139,9 @@ def test_missing_executable_config_prompt_and_workspace(fake):
         assert code == 2 and result["error"]["code"] == "invalid_cwd"
     missing = run_external_sub(None, "任务", str(cwd))[0]
     assert missing["error"]["code"] == "not_configured" and missing["native_started"] is False
-    assert run_external_sub(spec, "", str(cwd))[1] == 2
+    for prompt in ("", "bad\udcff", "界" * 700_000):
+        result, code, _ = run_external_sub(spec, prompt, str(cwd))
+        assert code == 2 and result["error"]["code"] == "invalid_prompt"
     unavailable = run_external_sub(replace(spec, executable="/missing/seatmux"), "任务", str(cwd))[0]
     assert unavailable["error"]["code"] == "seatmux_unavailable" and unavailable["native_started"] is False
     assert not (cwd / "argv.json").exists()

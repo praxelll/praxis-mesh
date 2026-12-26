@@ -11,7 +11,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .external_sub import ExternalSub, external_status, run_external_sub
+from .external_sub import (
+    ExternalSub,
+    external_status,
+    run_external_sub,
+    validate_prompt,
+)
 from .targets import ExecutionTarget
 
 
@@ -182,8 +187,9 @@ def validate_task(prompt: str, cwd: str, timeout: float,
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout) or not 1 <= timeout <= 3600):
         return "invalid_timeout", "任务超时须为1–3600秒"
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 2 * 1024 * 1024:
-        return "invalid_prompt", "任务须非空且不超过2MiB"
+    invalid = validate_prompt(prompt)
+    if invalid is not None:
+        return invalid
     if _invalid_cwd(cwd, Path(external.home) if external is not None else None):
         return "invalid_cwd", "请选择具体项目目录，不能使用HOME、根目录或SeatMux状态目录"
     return None

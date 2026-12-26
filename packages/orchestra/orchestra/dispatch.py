@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .execution_policy import CHANNELS, ExecutionPolicy
+from .external_sub import validate_prompt
 from .sub_executor import SubTask
 
 POOL = 'agentos-subordinate'
@@ -182,7 +183,12 @@ class Dispatch:
             ids = self.order(cfg, target_id)
         except ValueError as exc:
             return denied('sub_only_violation', str(exc))
-        prompt = task.prompt + LEAF_CONTRACT if self.sub_only else task.prompt
+        prompt = task.prompt
+        if self.sub_only:
+            invalid = validate_prompt(prompt, LEAF_CONTRACT)
+            if invalid is not None:
+                return denied(*invalid)
+            prompt += LEAF_CONTRACT
         args = (prompt, task.cwd, task.timeout, gateway_url)
         if self.pi_pool(target_id):
             if not ids:

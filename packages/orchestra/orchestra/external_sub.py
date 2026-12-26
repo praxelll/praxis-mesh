@@ -178,6 +178,20 @@ def native_task_completed(result: dict) -> bool:
             or (code == -signal.SIGTERM and result.get("process_cleanup") == "terminated"))
 
 
+MAX_PROMPT_BYTES = 2 * 1024 * 1024
+
+
+def validate_prompt(prompt: str, suffix: str = "") -> tuple[str, str] | None:
+    """正文必须独立有效，发送给执行器的完整 UTF-8 输入不能超限。"""
+    if isinstance(prompt, str) and len(prompt) <= MAX_PROMPT_BYTES and prompt.strip():
+        try:
+            if len(prompt.encode()) + len(suffix.encode()) <= MAX_PROMPT_BYTES:
+                return None
+        except UnicodeEncodeError:
+            pass
+    return "invalid_prompt", "任务须非空且为有效 UTF-8，含派工契约不超过 2 MiB"
+
+
 def run_external_sub(spec: ExternalSub | None, prompt: str, cwd: str) -> tuple[dict, int, str]:
     """只执行一次。失败不重放、不更换账号，不把 CLI 包装成 Messages API。"""
     base = {
@@ -196,8 +210,9 @@ def run_external_sub(spec: ExternalSub | None, prompt: str, cwd: str) -> tuple[d
     except ValueError as exc:
         result, code, diagnostic = failed("invalid_allowed_tools", str(exc), 2)
         return {**result, "native_started": False}, code, diagnostic
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 2 * 1024 * 1024:
-        return failed("invalid_prompt", "任务须非空且不超过2MiB", 2)
+    invalid = validate_prompt(prompt)
+    if invalid is not None:
+        return failed(*invalid, 2)
     workspace = Path(cwd).expanduser().resolve()
     state_home = Path(spec.home).resolve()
     if not workspace.is_dir() or workspace in (Path("/"), Path.home().resolve()) or workspace == state_home or workspace in state_home.parents or state_home in workspace.parents:

@@ -872,7 +872,7 @@ def cmd_cpa_accounts(args) -> int:
 def cmd_sub(args) -> int:
     from dataclasses import replace
 
-    from .external_sub import external_status, run_external_sub, validate_allowed_tools
+    from .external_sub import MAX_PROMPT_BYTES, external_status, run_external_sub, validate_allowed_tools
     from .resource_admission import run_admitted
     from .sub_executor import SubTask
     from .backend_plugins import seatmux_enabled
@@ -927,7 +927,8 @@ def cmd_sub(args) -> int:
         }
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    if not cfg.execution_targets and args.model is None:
+    legacy = not cfg.execution_targets and args.model is None
+    if legacy:
         # 旧配置不能在客户端不兼容时静默启动 SeatMux。
         import os
         if dispatch.client not in ('target', 'agy') or os.environ.get('ORCHESTRA_PI_SUB'):
@@ -941,14 +942,18 @@ def cmd_sub(args) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        prompt = sys.stdin.read()
+    # 文本流按字符读取，多读一个才能区分恰好达限和超长；实际 UTF-8 字节数由执行入口校验。
+    try:
+        prompt = sys.stdin.read(MAX_PROMPT_BYTES + 1)
+    except UnicodeDecodeError:
+        print(json.dumps({'status': 'error', 'executed': False,
+                          'error': {'code': 'invalid_prompt', 'message': '任务输入无法解码，请使用 UTF-8'}}))
+        return 2
+    if legacy:
         result, code, diagnostic = run_admitted(policy, lambda: run_external_sub(cfg.external_sub, prompt, args.cwd))
-        if diagnostic:
-            print(diagnostic, file=sys.stderr)
-        print(json.dumps(result, ensure_ascii=False))
-        return code
-    result, code, diagnostic = dispatch.run(
-        cfg, SubTask(sys.stdin.read(), args.cwd, args.timeout), target_id=args.model, gateway_url=args.gateway_url)
+    else:
+        result, code, diagnostic = dispatch.run(
+            cfg, SubTask(prompt, args.cwd, args.timeout), target_id=args.model, gateway_url=args.gateway_url)
     if diagnostic:
         print(diagnostic, file=sys.stderr, end="" if diagnostic.endswith("\n") else "\n")
     print(json.dumps(result, ensure_ascii=False))

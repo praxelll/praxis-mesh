@@ -32,6 +32,60 @@ def invoke(monkeypatch, cfg, *, model=None, status=False):
     )
 
 
+@pytest.mark.parametrize("prompt", ["", " \n\t\u3000", None, "broken\udcff"])
+@pytest.mark.parametrize("harness,model", [("pi", None), ("other", None), ("other", "sub-a")])
+def test_reject_invalid_task_before_leaf_contract(monkeypatch, cfg, tmp_path, prompt, harness, model):
+    from orchestra import resource_admission
+    from orchestra.dispatch import Dispatch
+    from orchestra.sub_executor import SubTask
+
+    monkeypatch.setattr(resource_admission, "run_admitted", lambda *_: pytest.fail("不应占用执行资源"))
+    route = Dispatch(harness, "gateway", sub_only=True)
+    receipt, code, _ = route.run(cfg, SubTask(prompt, str(tmp_path)), target_id=model)
+    assert code == 2 and receipt["executed"] is False
+    assert receipt["error"]["code"] == "invalid_prompt"
+
+
+def test_leaf_byte_limit_includes_contract(monkeypatch, cfg, tmp_path):
+    from orchestra import sub_pool
+    from orchestra.dispatch import LEAF_CONTRACT, Dispatch
+    from orchestra.sub_executor import SubTask
+
+    calls = []
+    monkeypatch.setattr(sub_pool, "run_pool", lambda _cfg, prompt, *_a, **_k: (
+        calls.append(prompt) or {"status": "success"}, 0, ""))
+    route = Dispatch("other", "gateway", sub_only=True)
+    room = 2 * 1024 * 1024 - len(LEAF_CONTRACT.encode())
+    exact = "界" * (room // 3) + "x" * (room % 3)
+    assert route.run(cfg, SubTask(exact, str(tmp_path)))[1] == 0
+    receipt, code, _ = route.run(cfg, SubTask(exact + "x", str(tmp_path)))
+    assert code == 2 and receipt["error"]["code"] == "invalid_prompt"
+    assert calls == [exact + LEAF_CONTRACT]
+
+
+def test_sub_bounds_oversized_prompt_and_does_not_execute(monkeypatch, cfg, tmp_path, capsys):
+    import io
+    import json
+
+    from orchestra import sub_pool
+
+    limit = 2 * 1024 * 1024 + 1
+
+    class BoundedInput(io.StringIO):
+        def read(self, size: int | None = -1):
+            assert size is not None and 0 <= size <= limit
+            return super().read(size)
+
+    args = invoke(monkeypatch, cfg)
+    args.cwd = str(tmp_path)
+    stream = BoundedInput(" " * (limit + 1) + "x")
+    monkeypatch.setattr(cli.sys, "stdin", stream)
+    monkeypatch.setattr(sub_pool, "run_pool", lambda *_a, **_k: pytest.fail("不应启动任务池"))
+    assert cli.cmd_sub(args) == 2
+    assert stream.tell() <= limit
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_prompt"
+
+
 def test_sub_only_rejects_empty_pool_without_fallback(monkeypatch, cfg, capsys):
     cfg.model_pools["agentos-subordinate"] = ()
     args = invoke(monkeypatch, cfg)
