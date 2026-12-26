@@ -31,7 +31,8 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
             "duration_seconds": round(time.monotonic() - started, 4)}
     session_id, end, tool_errors = None, None, 0
     try:
-        lines = stdout.decode().splitlines()
+        # Pi 仅用 LF 分隔事件；splitlines() 会切开 JSON 字符串内的合法 Unicode 字符。
+        lines = stdout.decode().split("\n")
     except UnicodeDecodeError:
         lines = []
     for line in lines:
@@ -46,6 +47,8 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
             session_id = event.get("id")
         elif kind == "tool_execution_end" and event.get("isError") is True:
             tool_errors += 1
+        elif kind == "agent_start":
+            end = None  # 新运行尚未结束时不能沿用上次回答。
         elif kind == "agent_end":
             end = event
     assistants = [m for m in (end or {}).get("messages") or () if isinstance(m, dict) and m.get("role") == "assistant"]

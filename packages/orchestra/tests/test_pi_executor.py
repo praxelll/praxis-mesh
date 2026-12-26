@@ -24,7 +24,7 @@ AGY = ExecutionTarget("agy", "agy", "seatmux", "gemini", "auto", "antigravity", 
 
 
 def events(*items):
-    return "\n".join(json.dumps(e) for e in items).encode()
+    return "\n".join(json.dumps(e, ensure_ascii=False) for e in items).encode()
 
 
 def assistant(text="ok", stop="stop", provider="orchestra", **extra):
@@ -34,6 +34,37 @@ def assistant(text="ok", stop="stop", provider="orchestra", **extra):
 
 def parse(stdout, code=0, descendants=False):
     return parse_pi_events(stdout, "", code, descendants, "gateway", time.monotonic())
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+def test_jsonl_unicode_reply(separator):
+    text = f"before{separator}after\nnext"
+    raw = events({"type": "agent_end", "messages": [assistant(text)]})
+    assert separator.encode() in raw
+    receipt, code, _ = parse(raw)
+    assert code == 0 and receipt["response"] == text
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+def test_jsonl_unicode_tool_error(separator):
+    raw = events({"type": "tool_execution_end", "isError": True, "result": {"details": separator}},
+                 {"type": "agent_end", "messages": [assistant()]})
+    assert separator.encode() in raw
+    receipt, code, _ = parse(raw)
+    assert code == 0 and receipt["response"] == "ok"
+    assert receipt["tool_errors"] == 1
+
+
+def test_new_agent_start_invalidates_previous_end():
+    raw = events({"type": "agent_start"}, {"type": "tool_execution_end", "isError": True},
+                 {"type": "agent_end", "messages": [assistant("old")]}, {"type": "agent_start"})
+    receipt, code, _ = parse(raw)
+    assert code != 0 and receipt["error"]["code"] == "invalid_result"
+    assert "response" not in receipt
+
+    receipt, code, _ = parse(raw + b"\r\n" + events({"type": "agent_end", "messages": [assistant("new")]}) + b"\r\n")
+    assert code == 0 and receipt["response"] == "new"
+    assert receipt["tool_errors"] == 1
 
 
 def test_success_requires_stop_provider_text_and_sums_usage():
@@ -135,6 +166,8 @@ def test_pi_sub_cannot_dispatch_again(monkeypatch, tmp_path):
 def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target, no_context):
     pytest.importorskip("cliweave.process")
     requests = []
+    # Pi 直接输出 JSON.stringify 的结果，正文内的 Unicode 分隔符不会转义。
+    reply = "第一行\u2028第二行\u2029第三行\u0085完成" if target is None else "sub done"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -153,7 +186,7 @@ def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target, no_context):
             send("message_start", message=dict(id="m", type="message", role="assistant", content=[],
                  model=body["model"], usage={"input_tokens": 5, "output_tokens": 0}))
             send("content_block_start", index=0, content_block={"type": "text", "text": ""})
-            send("content_block_delta", index=0, delta={"type": "text_delta", "text": "sub done"})
+            send("content_block_delta", index=0, delta={"type": "text_delta", "text": reply})
             send("content_block_stop", index=0)
             send("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 2})
             send("message_stop")
@@ -183,7 +216,7 @@ def test_real_pi_sub_round_trip(tmp_path, monkeypatch, target, no_context):
             server.shutdown()
             thread.join()
     assert code == 0 and receipt["status"] == "success", (receipt, diagnostic)
-    assert receipt["response"] == "sub done" and receipt["agent"] == "pi" and receipt["native_cli"] == "pi"
+    assert receipt["response"] == reply and receipt["agent"] == "pi" and receipt["native_cli"] == "pi"
     assert receipt["usage"]["output"] == 2 and receipt["descendants_at_exit"] is False
     assert len(requests) == 1 and requests[0]["model"] == (HTTP.alias if target else POOL)
     assert receipt["host"] == receipt["worker"] == "pi" and receipt["target_id"] == target
