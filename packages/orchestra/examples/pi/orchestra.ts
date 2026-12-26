@@ -113,12 +113,13 @@ export default function orchestra(pi: ExtensionAPI) {
           return failure("permission_denied");
         if (error) return failure("cli_failed");
         if (r?.status !== "success" || r.error || r.is_error || r.worker !== "pi" ||
-            r.native_cli !== "pi" || r.native_exit_code !== 0 || r.stop_reason !== "stop" ||
-            (r.exit_code != null && r.exit_code !== 0) || r.descendants_at_exit ||
+            r.native_cli !== "pi" || r.native_protocol !== "pi-json" || r.provider !== provider ||
+            r.requested_model !== "agentos-subordinate" || r.requested_alias !== r.requested_model ||
+            r.native_exit_code !== 0 || r.exit_code !== 0 || r.stop_reason !== "stop" || r.descendants_at_exit !== false ||
             typeof r.response !== "string" || !r.response.trim()) return failure("contract_mismatch");
         const { status, worker, native_cli, native_exit_code, stop_reason } = r;
         const tool_errors = Number.isSafeInteger(r.tool_errors) && r.tool_errors >= 0 ? r.tool_errors : null;
-        const response = tool_errors === 0 || r.tool_errors === undefined ? r.response : "工具异常，已隔离自述，请核查产物，禁止重放。";
+        const response = tool_errors === 0 ? r.response : "工具报错或错误数未知，已隔离自述，请核查产物，禁止重放。";
         const report = { status, worker, native_cli, native_exit_code, stop_reason, tool_errors, response };
         return { content: [{ type: "text", text: JSON.stringify(report) }], details: { receipt: r } };
       } finally { active--; }

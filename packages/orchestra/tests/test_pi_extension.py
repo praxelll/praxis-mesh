@@ -17,6 +17,8 @@ from orchestra.pi_executor import parse_pi_events
 @pytest.mark.parametrize('flags', [[], ['-nc'], ['--no-context-files']])
 def test_pi_parallel_sub_receipts_and_session_identity(tmp_path, flags):
     requests = []
+    batches = [['read $(false)', 'denied', 'broken', 'exit'],
+               ['unknown-count', 'tool-error', 'unknown-cleanup', 'wrong-alias']]
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -34,7 +36,7 @@ def test_pi_parallel_sub_receipts_and_session_identity(tmp_path, flags):
             send('message_start', message=dict(id='fixture', type='message', role='assistant',
                  content=[], model=body['model'], usage={'input_tokens': 1, 'output_tokens': 0}))
             if first:
-                for i, task in enumerate(['read $(false)', 'denied', 'broken', 'exit']):
+                for i, task in enumerate(batch):
                     send('content_block_start', index=i, content_block=dict(type='tool_use',
                          id=f'sub{i}', name='orchestra_sub', input={}))
                     send('content_block_delta', index=i, delta=dict(type='input_json_delta',
@@ -84,9 +86,15 @@ if task == 'broken':
 if task == 'denied':
     print(json.dumps(dict(status='error', permission_denials=['read'], response='RAW-MARKER', error={'code':'permission_denied','message':'RAW-MARKER'})))
     sys.exit(1)
-print(json.dumps(dict(status='success', native_exit_code=0, native_cli='pi', worker='pi', stop_reason='stop',
-      target_id=None, requested_model='agentos-subordinate', extra='RAW-MARKER',
-      response='RAW-MARKER' if task == 'exit' else 'content from sub')))
+receipt = dict(status='success', native_exit_code=0, native_cli='pi', worker='pi', stop_reason='stop',
+      exit_code=0, descendants_at_exit=False, native_protocol='pi-json', provider='orchestra',
+      target_id=None, requested_model='agentos-subordinate', requested_alias='agentos-subordinate',
+      tool_errors=0, extra='RAW-MARKER', response='content from sub' if task == 'read $(false)' else 'RAW-MARKER')
+if task == 'unknown-count': del receipt['tool_errors']
+if task == 'tool-error': receipt['tool_errors'] = 1
+if task == 'unknown-cleanup': del receipt['descendants_at_exit']
+if task == 'wrong-alias': receipt['requested_alias'] = 'agentos-superior'
+print(json.dumps(receipt))
 sys.exit(int(task == 'exit'))
 ''')
     cli.chmod(0o700)
@@ -98,25 +106,28 @@ sys.exit(int(task == 'exit'))
                        FIXTURE_URL=f'http://127.0.0.1:{server.server_port}')
             if flags:
                 env['EXPECTED_NO_CONTEXT'] = '1'
-            for _ in range(2):
+            for batch in batches:
                 run = subprocess.run(['pi', '--mode', 'json', '--no-session', *flags, '-p', 'same first question'], cwd=project,
                                      env=env, text=True, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
                 assert run.returncode == 0 and 'done' in run.stdout, (run.stdout, run.stderr)
-                assert sorted((project / 'called').read_text().splitlines()) == ['broken', 'denied', 'exit', 'read $(false)']
+                assert sorted((project / 'called').read_text().splitlines()) == sorted(batch)
                 events = [json.loads(line) for line in run.stdout.split('\n') if line.startswith('{')]
-                assert '\u0085\u2028\u2029' in run.stdout
+                if 'broken' in batch:
+                    assert '\u0085\u2028\u2029' in run.stdout
+                failed = {'sub1', 'sub2', 'sub3'} if 'broken' in batch else {'sub2', 'sub3'}
                 receipt, code, _ = parse_pi_events(run.stdout.encode(), '', run.returncode, False,
                                                    'gateway', time.monotonic())
-                assert code == 0 and receipt['response'] == 'done' and receipt['tool_errors'] == 3
+                assert code == 0 and receipt['response'] == 'done' and receipt['tool_errors'] == len(failed)
                 # 只移除一条失败事件，保留最终回复和其余并行工具。
                 partial = '\n'.join(json.dumps(e) for e in events
                                     if not (e['type'] == 'tool_execution_end' and e['toolCallId'] == 'sub2'))
                 receipt, code, _ = parse_pi_events(partial.encode(), '', 0, False, 'gateway', time.monotonic())
                 assert code == 1 and receipt['error']['code'] == 'invalid_result'
                 ends = {e['toolCallId']: e for e in events if e['type'] == 'tool_execution_end'}
-                assert not ends['sub0']['isError']
-                for key in ['sub1', 'sub2', 'sub3']:
-                    assert ends[key]['isError'] and 'RAW-MARKER' in str(ends[key]['result']['details'])
+                assert {key for key, end in ends.items() if end['isError']} == failed
+                for i, task in enumerate(batch):
+                    if task != 'read $(false)':
+                        assert 'RAW-MARKER' in str(ends[f'sub{i}']['result']['details'])
                 (project / 'called').unlink()
         finally:
             server.shutdown()
@@ -133,11 +144,17 @@ sys.exit(int(task == 'exit'))
         assert any(t['name'] == 'orchestra_sub' for t in body['tools'])
         ids.append(body['metadata']['user_id'])
     assert ids[0] == ids[1] != ids[2] == ids[3]
-    for _, body in requests[1::2]:
+    for tasks, (_, body) in zip(batches, requests[1::2], strict=True):
         results = {r['tool_use_id']: r for r in body['messages'][-1]['content'] if r['type'] == 'tool_result'}
-        assert not results['sub0'].get('is_error') and 'content from sub' in str(results['sub0'])
         assert 'RAW-MARKER' not in str(body)
-        for key in ['sub1', 'sub2', 'sub3']:
-            assert results[key]['is_error'] and '禁止重放' in str(results[key])
-        assert 'invalid_receipt' in str(results['sub2']) and 'cli_failed' in str(results['sub3'])
-        assert 'permission_denied' in str(results['sub1'])
+        if 'broken' in tasks:
+            assert not results['sub0'].get('is_error') and 'content from sub' in str(results['sub0'])
+            for key in ['sub1', 'sub2', 'sub3']:
+                assert results[key]['is_error'] and '禁止重放' in str(results[key])
+            assert 'invalid_receipt' in str(results['sub2']) and 'cli_failed' in str(results['sub3'])
+            assert 'permission_denied' in str(results['sub1'])
+        else:
+            for key in ['sub0', 'sub1']:
+                assert not results[key].get('is_error') and '已隔离自述' in str(results[key])
+            for key in ['sub2', 'sub3']:
+                assert results[key]['is_error'] and 'contract_mismatch' in str(results[key])
