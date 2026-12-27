@@ -280,3 +280,33 @@ def test_ids_are_stable_when_comments_or_project_location_change(tmp_path, nativ
     first, second = analyze(first_root), analyze(second_root)
     assert first["semantic"]["symbols"][0]["id"] == second["semantic"]["symbols"][0]["id"]
     assert first["semantic"]["symbols"][0]["line"] != second["semantic"]["symbols"][0]["line"]
+
+
+@pytest.mark.parametrize(("source", "specifier", "expected"), [
+    ("src/main.ts", "./user.service", ["src/user.service.ts"]),
+    ("src/main.ts", "./app.component", ["src/app.component.tsx"]),
+    ("src/main.ts", "./v1.api", ["src/v1.api/index.ts"]),
+    ("src/main.ts", "./user.service.js", ["src/user.service.ts"]),
+    ("src/main.ts", "./data.json", ["src/data.json"]),
+    ("src/lib/a.ts", ".", ["src/lib/index.ts"]),
+    ("src/lib/a.ts", "./", ["src/lib/index.ts"]),
+    ("src/lib/a.ts", "..", ["src/index.ts"]),
+    ("src/lib/a.ts", "../..", ["index.ts"]),
+    ("src/lib/a.ts", "../../..", []),
+    ("src/lib/index.ts", ".", []),
+    ("src/main.ts", ".hidden", []),
+])
+def test_relative_targets_resolve_dotted_names_and_directories(source, specifier, expected):
+    available = {"index.ts", "src.ts", "src/index.ts", "src/lib.ts", "src/lib/index.ts", "src/lib/a.ts",
+                 "src/user.service.ts", "src/app.component.tsx", "src/v1.api/index.ts", "src/data.json",
+                 "src/.hidden.ts"}
+    assert relative_targets(source, specifier, available) == expected
+
+
+def test_dotted_and_parent_imports_become_map_dependencies(tmp_path, native):
+    write(tmp_path, "src/lib/a.ts", "import { User } from '../user.service';\nimport { root } from '..';\n")
+    write(tmp_path, "src/user.service.ts", "export class User {}\n")
+    write(tmp_path, "src/index.ts", "export const root = 1;\n")
+    edges = analyze(tmp_path)["semantic"]["dependencies"]
+    assert {(edge["source_path"], edge["target_path"]) for edge in edges} == {
+        ("src/lib/a.ts", "src/user.service.ts"), ("src/lib/a.ts", "src/index.ts")}
