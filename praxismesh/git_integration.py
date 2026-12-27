@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import difflib
+import errno
+import io
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -18,6 +20,11 @@ class GitError(ValueError):
     def __init__(self, message, *, operation=None, exit_code=None, code="git_error"):
         super().__init__(message)
         self.operation, self.exit_code, self.code = operation, exit_code, code
+
+
+def _git_lines(data: bytes) -> list[str]:
+    """Split on LF only, like Git; str.splitlines also breaks on form feeds, lone CR, U+2028 and others."""
+    return io.StringIO(data.decode("utf-8"), newline="\n").readlines()
 
 
 class GitIntegration:
@@ -144,7 +151,7 @@ class GitIntegration:
         try:
             if b"\x00" in before or b"\x00" in after:
                 raise UnicodeError("binary")
-            left, right = before.decode("utf-8").splitlines(keepends=True), after.decode("utf-8").splitlines(keepends=True)
+            left, right = _git_lines(before), _git_lines(after)
         except UnicodeError:
             return result | {"binary": True, "patch": None}
         if len(left) + len(right) > 4000:
@@ -206,11 +213,16 @@ class GitIntegration:
                         os.close(fd)
                         fd = child
                     source = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                except FileNotFoundError:
+                except (FileNotFoundError, NotADirectoryError):
+                    # A parent replaced by a file or link means the tracked path is gone, as git status reports.
                     if old_oid is None:
                         raise GitError("Selected file is absent and not tracked by HEAD") from None
                     entries.append({"path": name, "action": "delete", "data": None, "mode": None, "oid": None})
                     continue
+                except OSError as exc:
+                    if exc.errno not in {errno.ELOOP, errno.ENXIO}:
+                        raise
+                    raise GitError("Only regular files are allowed; links, devices and FIFOs are not read") from None
                 with os.fdopen(source, "rb") as stream:
                     info = os.fstat(stream.fileno())
                     if not stat.S_ISREG(info.st_mode):

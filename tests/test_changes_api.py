@@ -102,3 +102,12 @@ def test_diff_line_budget_is_explicit_not_empty_success(connected):
         assert data["basis"] == "raw_worktree_vs_head"
     finally:
         (root / "tracked.txt").write_bytes(original)
+
+
+def test_tracked_file_replaced_by_link_is_a_client_error_not_a_crash(connected):
+    client, route, root = connected
+    (root / "binary.dat").unlink()
+    (root / "binary.dat").symlink_to("tracked.txt")
+    response = client.get(route + "/diff", params={"path": "binary.dat"})
+    assert response.status_code == 400, response.text
+    assert "working version" not in response.text
