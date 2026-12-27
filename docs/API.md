@@ -127,7 +127,7 @@ Automation reuses `Platform.automation()`'s single `agent_task` callback:
 
 - GET `/api/automation/jobs?workspace_id=...`; POST `/api/automation/jobs` accepts `{id, task, run, trigger, interval_seconds?, risk?}`. task uses Task input above; run uses Run input without Session, because every trigger creates a new Task.
 - Jobs default to disabled. POST `/api/automation/jobs/{id}/state` uses explicit boolean `{enabled}`.
-- POST `/api/automation/jobs/{id}/manual` with `{request_id}` queues idempotently, **without automatic execution**. GET `/api/automation/jobs/{id}/triggers` returns actual trigger states.
+- POST `/api/automation/jobs/{id}/manual` with `{request_id}` queues idempotently, **without automatic execution**. GET `/api/automation/jobs/{id}/triggers?limit=100` returns the latest actual trigger states, newest first.
 - POST `/api/automation/tick?limit=1` explicitly consumes at most one due/queued job globally, potentially calling actual Runtime. No background thread, resident scheduler or public Webhook listener exists. High risk stays blocked without actual domain authorization; no automatic business permissions.
 
 `dispatched` means actual Task/Run exists, not goal completion. UI must not automatically replay in-flight unknown states after service crashes. Private trigger payloads must not enter public workspace events.
