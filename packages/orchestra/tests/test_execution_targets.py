@@ -89,6 +89,34 @@ def test_canonical_pool_keeps_four_attributes_and_order(tmp_path):
     assert cpa.account_ref == "cliproxy_codex_luna"
 
 
+def test_priorities_drive_pi_http_and_candidate_without_changing_ties(tmp_path):
+    from orchestra.dispatch import Dispatch
+    from orchestra.model_management import ModelCandidateStore, running_snapshot
+
+    pool = 'agentos-subordinate'
+    path = _write(tmp_path, model_pool_priorities={pool: {'cpa-luna': 30}})
+    cfg = GatewayConfig.load(path)
+    plan = Dispatch(harness='pi', sub_only=True).plan(cfg)
+    assert plan['order'] == ['cpa-luna', 'wk-hy4', 'hydrogen4']
+    assert [row['pool_priority'] for row in plan['targets']] == [30, 0, 0]
+    assert cfg.aliases[pool].targets[0] == ('cliproxy_codex_luna', 'gpt-5.6-luna')
+    store = ModelCandidateStore(path, source_path=path)
+    running = running_snapshot(cfg)
+    view = store.describe(running)
+    assert view['candidate']['model_pools'][pool] == plan['order']
+    assert not view['diff']['model_pools']
+    view = store.replace_pool(running, pool, ['wk-hy4', 'hydrogen4'], view['revision'])
+    assert view['diff']['model_pools'][0]['removed'] == ['cpa-luna']
+    assert not GatewayConfig.load(path).model_pool_priorities[pool]
+
+
+@pytest.mark.parametrize('ranks', [[], {'absent': {}}, {'agentos-subordinate': {'absent': 10}},
+                                   {'agentos-subordinate': {'wk-hy4': True}}])
+def test_invalid_pool_priority_rejected(tmp_path, ranks):
+    with pytest.raises(ConfigError, match='model_pool_priorities'):
+        GatewayConfig.load(_write(tmp_path, model_pool_priorities=ranks))
+
+
 def test_http_projection_contains_only_http_targets(tmp_path):
     cfg = GatewayConfig.load(_write(tmp_path))
     assert cfg.aliases["agentos-subordinate"].targets == (
@@ -208,6 +236,7 @@ def test_complete_cli_path_reads_live_admission_and_executes_native_task_once(tm
     from orchestra import cli, sub_pool
     from orchestra.app import create_app
 
+    monkeypatch.delenv('ORCHESTRA_HOST', raising=False)  # 测独立 CLI，不继承测试宿主 Pi
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "input.txt").write_text("真实文件任务")

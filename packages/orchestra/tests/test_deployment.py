@@ -156,7 +156,7 @@ def test_first_setup_has_legal_target_pool_bridge_producer_path(instance):
     store = ModelCandidateStore(source_path=state["config"])
     view = store.describe(running)
     view = store.add_execution_target(running, "official", {
-        "agent": "claude_code", "gateway": "claude-official", "model": "claude-opus-5-5",
+        "agent": "claude_code", "gateway": "claude-official", "model": "claude-opus-5-6",
         "account": {"mode": "configured", "ref": "claude-code"}, "provider": None,
     }, view["revision"])
     for pool in ("agentos-superior", "agentos-subordinate"):

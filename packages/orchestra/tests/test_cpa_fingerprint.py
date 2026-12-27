@@ -56,7 +56,8 @@ def cfg(tmp_path, monkeypatch):
             {
                 "providers": providers,
                 "execution_targets": targets,
-                "model_pools": {SUB: ["restricted", "normal"]},
+                # 故意逆序，不能靠手排才能优先利用受限账号。
+                "model_pools": {SUB: ["normal", "restricted"]},
                 "model_aliases": {"smart": ["astra/" + ASTRA]},
                 "settings": {
                     "cpa_fingerprint": {
@@ -130,6 +131,52 @@ def test_inconclusive_never_reclassifies(cfg, tmp_path, result):
         await w.task
         assert not w.restricted("p")
         assert w.rows["p"]["last_probe"] in ("error", "inconclusive")
+
+    asyncio.run(run())
+
+
+def test_luna_override_preserves_other_slots_and_super(cfg, tmp_path):
+    path = tmp_path / 'config.yaml'
+    raw = yaml.safe_load(path.read_text())
+    raw['execution_targets']['claude'] = {
+        'agent': 'claude_code', 'gateway': 'claude-official', 'model': 'claude-opus-5-6',
+        'account': {'mode': 'configured', 'ref': 'claude-code'}, 'provider': None,
+    }
+    raw['model_pools'][SUB].append('claude')
+    raw['model_pools']['agentos-superior'] = ['claude', 'normal']
+    raw['model_pool_priorities'] = {SUB: {'normal': 20, 'claude': 10}}
+    path.write_text(yaml.safe_dump(raw))
+    pools = GatewayConfig.load(path).model_pools
+    assert pools[SUB] == ('restricted', 'claude', 'normal')
+    assert pools['agentos-superior'] == ('claude', 'normal')
+
+
+def test_luna_priority_follows_classification_without_reloading(cfg, tmp_path):
+    from orchestra.dispatch import Dispatch
+
+    async def run():
+        gw = Gateway(cfg, tmp_path / 'ledger.db')
+        worker = gw.cpa_fingerprint
+        worker._round = AsyncMock(side_effect=[LUNA, ASTRA])
+
+        def select(session):
+            req = GatewayRequest(model_alias=SUB, session_id=session, protocol='anthropic')
+            return gw.router.select(req).provider.id
+
+        try:
+            plan = Dispatch(harness='pi', sub_only=True).plan(cfg)
+            assert plan['order'] == ['restricted', 'normal']
+            assert select('before') == 'normal'
+            # 单轮 Astra 不解除已经确认的隔离。
+            for session in ('degraded', 'later-astra'):
+                observe(worker, 100)
+                observe(worker, 1)
+                await worker.task
+                assert select(session) == 'restricted'
+            gw._cpa_reads[(GROUP, LUNA)] = UsageRead(time.time(), disabled={'p'})
+            assert select('disabled') == 'normal'
+        finally:
+            await gw.aclose()
 
     asyncio.run(run())
 

@@ -33,7 +33,7 @@ orchestra targets --config /path/to/providers.yaml
   "targets": [{
     "id": "claude-personal",
     "agent": "claude_code",
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",
     "channel": "claude-official",
     "capabilities": ["native_session", "native_task"],
     "task_supported": true,

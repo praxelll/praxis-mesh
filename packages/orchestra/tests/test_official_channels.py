@@ -17,7 +17,7 @@ from orchestra.targets import ExecutionTarget
 from orchestra import cli, sub_executor, super_session
 from orchestra.config import ConfigError, GatewayConfig
 
-OFFICIAL = {"agent": "claude_code", "gateway": "claude-official", "model": "claude-opus-5-5",
+OFFICIAL = {"agent": "claude_code", "gateway": "claude-official", "model": "claude-opus-5-6",
             "account": {"mode": "configured", "ref": "claude-code"}, "provider": None}
 HTTP = {"agent": "claude_code", "gateway": "cpa", "model": "test-model",
         "account": {"mode": "configured", "ref": "cpa"}, "provider": "cpa"}
@@ -74,7 +74,7 @@ def test_explicit_canonical_target_controls_connection_and_model(tmp_path, monke
     official = super_session.prepare_target_session(cfg, "official", str(tmp_path))
     gateway = super_session.prepare_target_session(cfg, "cpa", str(tmp_path))
     assert official.channel == "claude-official" and official.target_id == "official"
-    assert official.model == "claude-opus-5-5"
+    assert official.model == "claude-opus-5-6"
     assert gateway.channel == "gateway" and gateway.model == "agentos-target-cpa"
 
 
@@ -163,7 +163,7 @@ args=sys.argv[1:]
 settings=json.loads(args[args.index('--settings')+1])
 assert settings['env']['ANTHROPIC_BASE_URL']=='https://api.anthropic.com'
 assert os.environ['CLAUDECODE']=='PRESERVE_NATIVE_GUARD'
-assert '--model' in args and args[args.index('--model')+1]=='claude-opus-5-5'
+assert '--model' in args and args[args.index('--model')+1]=='claude-opus-5-6'
 assert sys.stdin.read()=='synthetic task'
 print(json.dumps({'result':'synthetic output','subtype':'success','is_error':False,'permission_denials':[], 'usage':{'input_tokens':3}}))
 ''')

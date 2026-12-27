@@ -236,6 +236,47 @@ def parse_model_pools(
     return out
 
 
+def pool_order(raw: dict, pools: dict) -> dict[str, tuple[str, ...]]:
+    """候选预览和网关共用：先稳定排序，再只调整 Sub 的 CPA Luna 槽位。"""
+    from .cpa_fingerprint import LUNA, SUB
+
+    priorities = raw.get('model_pool_priorities', {})
+    if not isinstance(priorities, dict) or priorities.keys() - pools.keys():
+        raise TargetError('model_pool_priorities 必须是已声明池的 mapping')
+    result = {}
+    for name, ids in pools.items():
+        ranks = priorities.get(name, {})
+        if (not isinstance(ranks, dict) or ranks.keys() - set(ids)
+                or any(type(value) is not int for value in ranks.values())):
+            raise TargetError(f'model_pool_priorities.{name} 只能为本池成员指定整数优先级')
+        result[name] = tuple(sorted(ids, key=lambda item: -ranks.get(item, 0)))
+
+    settings = raw.get('settings')
+    fp = settings.get('cpa_fingerprint') if isinstance(settings, dict) else None
+    if not isinstance(fp, dict) or fp.get('enabled') is not True or 'sub_target' not in fp:
+        return result
+    dedicated = fp['sub_target']
+    targets = raw.get('execution_targets')
+    ids = list(result.get(SUB, ()))
+    if (not isinstance(targets, dict) or dedicated not in ids
+            or not isinstance(targets.get(dedicated), dict) or targets[dedicated].get('model') != LUNA):
+        raise TargetError('cpa_fingerprint.sub_target 必须指向 Sub 池的 5.6 Luna 目标')
+
+    # 将专用目标前的普通 Luna 依次后移，不能挪动 Claude 等其他通道。
+    # 受限账号为空或全部不可用时，由实时准入跳过专用目标。
+    pending = dedicated
+    for i, item in enumerate(ids):
+        if item == dedicated:
+            ids[i] = pending
+            break
+        target = targets.get(item)
+        if (isinstance(target, dict) and target.get('gateway') == 'cpa'
+                and str(target.get('model')).endswith('-luna')):
+            ids[i], pending = pending, item
+    result[SUB] = tuple(ids)
+    return result
+
+
 def derive_aliases(
     targets: dict[str, ExecutionTarget], pools: dict[str, tuple[str, ...]]
 ) -> dict[str, tuple[tuple[str, str], ...]]:

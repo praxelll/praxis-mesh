@@ -130,6 +130,7 @@ class Dispatch:
         rows = []
         for tid in ids:
             row = self.describe(cfg.execution_targets[tid], pool=pool)
+            row['pool_priority'] = getattr(cfg, 'model_pool_priorities', {}).get(POOL, {}).get(tid, 0)
             if tid not in candidates:
                 row.update(worker=None, methods=[], recommended=None, execution_owner=None,
                            reason='gateway_backend_unavailable')

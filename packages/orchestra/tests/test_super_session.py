@@ -42,7 +42,7 @@ def test_official_overrides_route_without_mutating_host_or_permissions(tmp_path,
         monkeypatch.setenv(key, value)
     before = dict(os.environ)
     session = super_cli.prepare_session("claude-official", str(tmp_path))
-    assert session.model == "claude-opus-5-5"
+    assert session.model == "claude-opus-5-6"
     assert session.environment["ANTHROPIC_BASE_URL"] == super_cli.OFFICIAL_ENDPOINT
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_PROFILE",
                 "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN",
@@ -168,13 +168,13 @@ def test_default_super_consumes_native_first_pool_without_http_projection(tmp_pa
     def prepare(config, target, cwd, url):
         calls.append(target)
         assert config is cfg
-        return super_cli.prepare_session("claude-official", cwd, "claude-opus-5-5")
+        return super_cli.prepare_session("claude-official", cwd, "claude-opus-5-6")
     monkeypatch.setattr(super_cli, "prepare_target_session", prepare)
     monkeypatch.setattr(super_cli, "session_status", lambda session: ({"channel": session.channel, "requested_model": session.model}, 0))
     assert cli.main(["super", "--cwd", str(tmp_path), "--status"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert calls == ["claude-pro"]
-    assert result == {"channel": "claude-official", "requested_model": "claude-opus-5-5"}
+    assert result == {"channel": "claude-official", "requested_model": "claude-opus-5-6"}
     assert cli.main(["super", "--cwd", str(tmp_path), "--model", "other", "--status"]) == 2
     assert calls == ["claude-pro"]
 

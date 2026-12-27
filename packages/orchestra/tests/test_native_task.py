@@ -67,7 +67,7 @@ def test_plan_never_reads_task_or_authenticates_and_does_not_require_config(tmp_
     assert cli.main(['task', '--channel', 'claude-official', '--cwd', str(tmp_path), '--plan']) == 0
     result = json.loads(capsys.readouterr().out)
     assert result['status'] == 'planned' and result['executed'] is False
-    assert result['requested_model'] == 'claude-opus-5-5' and result['model_selection'] == 'channel_default'
+    assert result['requested_model'] == 'claude-opus-5-6' and result['model_selection'] == 'channel_default'
     assert result['authentication_verified'] is False and result['task_completion_verified'] is False
 
 
@@ -124,7 +124,7 @@ assert os.environ['CLAUDECODE']=='1'
 if 'auth' in sys.argv:
  print(json.dumps({'loggedIn':True,'authMethod':'claude.ai'}))
 else:
- assert sys.argv[sys.argv.index('--model')+1]=='claude-opus-5-5'
+ assert sys.argv[sys.argv.index('--model')+1]=='claude-opus-5-6'
  assert '--no-session-persistence' in sys.argv
  assert 'permission-mode' not in ' '.join(sys.argv) and 'skip-permissions' not in ' '.join(sys.argv)
  print(json.dumps({'result':'synthetic official response','subtype':'success','is_error':False,'permission_denials':[]}))

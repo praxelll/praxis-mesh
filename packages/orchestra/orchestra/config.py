@@ -24,6 +24,7 @@ from .targets import (
     derive_aliases,
     parse_execution_targets,
     parse_model_pools,
+    pool_order,
 )
 from .types import (
     CliproxySpec,
@@ -80,6 +81,7 @@ class GatewayConfig:
     execution_targets: dict[str, ExecutionTarget] = field(default_factory=dict)
     # 统一 Sub 池：目标 id 的有序序列；HTTP alias 由它派生，不能双写。
     model_pools: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    model_pool_priorities: dict[str, dict[str, int]] = field(default_factory=dict)
     # 由统一目录派生、不属于候选手写范围的 alias 名（管理视图不把它们当成
     # 候选缺失项）。
     derived_aliases: frozenset[str] = frozenset()
@@ -165,9 +167,9 @@ class GatewayConfig:
             cfg.execution_targets = parse_execution_targets(
                 raw.get("execution_targets"), cfg.providers, cfg.external_sub
             )
-            cfg.model_pools = parse_model_pools(
-                raw.get("model_pools"), cfg.execution_targets, cfg.aliases
-            )
+            pools = parse_model_pools(raw.get("model_pools"), cfg.execution_targets, cfg.aliases)
+            cfg.model_pools = pool_order(raw, pools)
+            cfg.model_pool_priorities = raw.get("model_pool_priorities", {})
         except TargetError as exc:
             raise ConfigError(str(exc)) from exc
 

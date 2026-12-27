@@ -5,7 +5,7 @@ Orchestra 在后台官方额度刷新后检查本机 CPA 的 `codex` 组。它�
 ## 启用
 
 1. 在专用 venv 中安装 `lmfpd==0.4.0`，准备 [Dubias](https://github.com/Ikaleio/dubias) 的可信本地 `lmfpd-data.bin`。探针只使用本地库，不自动更新。解释器和库均使用服务账号可读的绝对路径。
-2. 在候选配置中，保留原有 `gpt-6-luna`。复制其 provider，使用独立 provider ID、cache domain，模型只声明 `gpt-5.6-luna`。共享原有本机 CPA 地址、推理密钥环境变量、`codex` 账号发现、`plan` 账本和 `cpa_management` 采集。新增指向该 provider 的执行目标 `cpa-luna-56`，只加入 `agentos-subordinate`，排在 `cpa-luna` 前，不改 Super。
+2. 在候选配置中，保留原有 `gpt-6-luna`。复制其 provider，使用独立 provider ID、cache domain，模型只声明 `gpt-5.6-luna`。共享原有本机 CPA 地址、推理密钥环境变量、`codex` 账号发现、`plan` 账本和 `cpa_management` 采集。新增指向该 provider 的执行目标 `cpa-luna-56`，只加入 `agentos-subordinate`，不改 Super。启用后专用目标自动排在普通 CPA Luna 前，不依赖手排。
 3. 合并下列设置（路径为示例）：
 
 ```yaml
@@ -18,6 +18,22 @@ settings:
 ```
 
 按[本机发布流程](local-entry.md)检查候选。确认 `/admin/deployment` 的 `runtime.restart_safe` 为 `true` 后运行 `orchestra publish --no-client-settings`。不要中断活跃会话。回滚时将发布备份作为候选再发布；若彻底关闭策略，须同时移除专用目标和 provider，否则它将成为普通共享目标。关闭策略意味着停止隔离，不要删除状态文件。
+
+## 池优先级
+
+可选顶层配置，目标 ID 必须属于对应的 `model_pools` 池。例如：
+
+```yaml
+model_pool_priorities:
+  agentos-subordinate:
+    claude-pro: 200
+    cpa-luna: 100
+    cpa-luna-56: 100
+```
+
+整数越大越先尝试，省略为 0，同分保留成员顺序。排序后，指纹策略只在 Sub 的 CPA Luna 位置之间调整顺序：专用目标始终占第一个 Luna 位置，普通 Luna 按原优先级依次后移。没有可用受限账号时跳过专用目标。不会抢占健康的原生会话，也不改变显式指定的目标、账号隔离或付费准入。
+
+发布后用 `orchestra sub --harness pi --host-channel gateway --sub-only --dispatch-plan` 查看 `pool_priority` 配置值和最终 `order`，用 `/admin/sub-admission` 查看实时准入。移除 `model_pool_priorities` 可恢复手排，已启用的指纹优先规则仍保留。
 
 ## 触发、开销与验收
 

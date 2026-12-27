@@ -177,6 +177,7 @@ def test_invalid_task_never_refreshes_quota_or_starts_executor(cfg, tmp_path, mo
 def test_cli_default_uses_complete_pool_and_explicit_model_stays_fixed(cfg, tmp_path, monkeypatch, capsys):
     import io
     from orchestra import cli, sub_executor
+    monkeypatch.delenv('ORCHESTRA_HOST', raising=False)  # 独立 CLI 不应启动测试宿主 Pi
     monkeypatch.setattr(cli, "_load", lambda _: cfg)
     calls = []
     monkeypatch.setattr(sub_pool, "run_pool", lambda *a, **kw: (calls.append("pool") or {"status": "success"}, 0, ""))

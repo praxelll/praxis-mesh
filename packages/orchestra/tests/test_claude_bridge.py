@@ -28,8 +28,8 @@ mode=os.environ.get('BRIDGE_TEST_MODE','tool')
 Path(os.environ['BRIDGE_TEST_RECORD']).write_text(json.dumps(body))
 def emit(v): print(json.dumps(v),flush=True)
 def delta(text): emit({'type':'stream_event','event':{'type':'content_block_delta','delta':{'type':'text_delta','text':text}}})
-emit({'type':'system','subtype':'init','model':'claude-opus-5-5'})
-emit({'type':'stream_event','event':{'type':'message_start','message':{'model':'claude-opus-5-5'}}})
+emit({'type':'system','subtype':'init','model':'claude-opus-5-6'})
+emit({'type':'stream_event','event':{'type':'message_start','message':{'model':'claude-opus-5-6'}}})
 if mode in ('quota','partial_quota','auth'):
  if mode=='partial_quota': delta('已经输出')
  emit({'type':'assistant','error':'authentication_failed' if mode=='auth' else 'rate_limit','message':{'content':[{'type':'text','text':'不应当作正常回复'}]}})
@@ -82,7 +82,7 @@ def make_app(tmp_path, monkeypatch, *, enabled=True, native_only=False, mode='to
             'api_key_env': 'BRIDGE_KEY', 'cache_domain': 'synthetic', 'billing': 'plan',
             'models': {'backup': {'capabilities': ['text', 'tool_calling']}}}},
         'execution_targets': {'official': {'agent': 'claude_code', 'gateway': 'claude-official',
-            'model': 'claude-opus-5-5', 'account': {'mode': 'configured', 'ref': 'claude-code'}, 'provider': None}},
+            'model': 'claude-opus-5-6', 'account': {'mode': 'configured', 'ref': 'claude-code'}, 'provider': None}},
         'model_pools': {'agentos-superior': ['official']},
     }
     if not native_only:
@@ -196,8 +196,8 @@ def test_tool_round_usage_and_continuation(tmp_path, monkeypatch, stream, server
     async def scenario():
         app = make_app(tmp_path, monkeypatch, native_only=True)
         gw = app.state.gateway
-        worker = WORKER.replace("'message':{'model':'claude-opus-5-5'}",
-            "'message':{'model':'claude-opus-5-5','usage':{'input_tokens':4,'cache_read_input_tokens':99,'cache_creation_input_tokens':7}}")
+        worker = WORKER.replace("'message':{'model':'claude-opus-5-6'}",
+            "'message':{'model':'claude-opus-5-6','usage':{'input_tokens':4,'cache_read_input_tokens':99,'cache_creation_input_tokens':7}}")
         worker = worker.replace("'input_tokens':10,'output_tokens':5", "'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':120,'cache_creation_input_tokens':9")
         request = body(stream)
         del request['tools'][0]['description']

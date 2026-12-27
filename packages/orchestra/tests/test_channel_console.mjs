@@ -11,7 +11,7 @@ const artifacts = process.env.ORCHESTRA_TEST_ARTIFACTS ?? join(homedir(), '.cach
 const require = createRequire(new URL('../package.json', import.meta.url));
 const { chromium } = require('@playwright/test');
 let browser, server, base;
-const official = { id: 'claude-personal', model: 'claude-opus-5-5', agent: 'claude_code', provider: null,
+const official = { id: 'claude-personal', model: 'claude-opus-5-6', agent: 'claude_code', provider: null,
   gateway: 'claude-official', channel: 'claude-official', capabilities: ['native_session', 'native_task'] };
 const cpa = { id: 'cpa-luna', model: 'gpt-test', agent: 'claude_code', provider: 'cpa', channel: 'gateway' };
 const fixture = () => ({ revision: 'a'.repeat(64), published: false,
@@ -387,7 +387,7 @@ test('无配置仍能生成原生会话入口，旧服务目录失败不伪造�
     assert.equal(await view.page.locator('#launch-target option[value="channel:codex-native"]').count(), 0);
     await view.page.getByLabel('本次请求模型（可选）', { exact: true }).fill('');
     await view.page.getByLabel('启动目标', { exact: true }).selectOption('channel:claude-official');
-    await view.page.locator('#launch-status').getByText(/官方入口默认请求 claude-opus-5-5/).waitFor();
+    await view.page.locator('#launch-status').getByText(/官方入口默认请求 claude-opus-5-6/).waitFor();
     assert.deepEqual(view.errors, []);
   } finally { await view.page.close(); }
   view = await open(undefined, { emptyCatalog: true, legacyTaskCatalog: true });
@@ -409,7 +409,7 @@ test('额度区显示运行中 Pro 优先，未知与过期读数不冒充满额
   const { page, calls, errors } = await open({ width: 390, height: 844 }, { proFirst: true, dark: true });
   try {
     await page.locator('#quota-tbody').getByText('暂无官方读数', { exact: true }).first().waitFor();
-    assert.match(await page.locator('#running-preferred').textContent(), /^Super：claude-personal \/ claude-opus-5-5/);
+    assert.match(await page.locator('#running-preferred').textContent(), /^Super：claude-personal \/ claude-opus-5-6/);
     const rows = page.locator('#quota-tbody tr');
     assert.match(await rows.first().textContent(), /claude-personal.*剩余额度暂不可读/);
     const missing = rows.filter({ hasText: 'unavailable' });

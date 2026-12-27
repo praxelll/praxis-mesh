@@ -38,7 +38,7 @@ import yaml
 from .config import ConfigError, GatewayConfig, _parse_provider
 from .core.candidates import outbound_for
 from .providers import PROTOCOL_ANTHROPIC
-from .targets import NATIVE_CHANNELS, ExecutionTarget, target_alias
+from .targets import NATIVE_CHANNELS, ExecutionTarget, TargetError, pool_order, target_alias
 
 # 只有这两个角色池允许按「有序成员」整体改写。它们是客户端入口 alias，
 # 不是 provider/model 注册表；接口不会因此新增/删除模型，也不会动别的 alias。
@@ -211,6 +211,8 @@ def running_snapshot(cfg: GatewayConfig) -> dict:
             name: list(cfg.model_pools[name])
             for name in sorted(cfg.model_pools)
         }
+        if cfg.model_pool_priorities:
+            snapshot['model_pool_priorities'] = cfg.model_pool_priorities
     snapshot["native_claude_bridge"] = cfg.settings.get("native_claude_bridge") is True
     if cfg.backend_plugins:
         snapshot['backend_plugins'] = {name: {'enabled': enabled} for name, enabled in cfg.backend_plugins.items()}
@@ -327,7 +329,10 @@ def _extract_model_pools(raw: dict) -> dict[str, list[str]] | None:
         if any(not isinstance(item, str) or not item for item in ids):
             return None
         out[name] = list(ids)
-    return out
+    try:
+        return {name: list(ids) for name, ids in pool_order(raw, out).items()}
+    except TargetError as exc:
+        raise ModelConfigError(422, str(exc)) from None
 
 
 def _diff(running: dict, candidate: dict) -> dict:
@@ -424,7 +429,9 @@ def _diff(running: dict, candidate: dict) -> dict:
         for name in sorted(set(running_pools) | set(candidate_pools)):
             before = tuple(running_pools.get(name, ()))
             after = tuple(candidate_pools.get(name, ()))
-            if before == after:
+            old_ranks = running.get('model_pool_priorities', {}).get(name, {})
+            new_ranks = candidate.get('model_pool_priorities', {}).get(name, {})
+            if before == after and old_ranks == new_ranks:
                 continue
             before_set, after_set = set(before), set(after)
             pool_changes.append(
@@ -433,6 +440,7 @@ def _diff(running: dict, candidate: dict) -> dict:
                     "added": sorted(after_set - before_set),
                     "removed": sorted(before_set - after_set),
                     "reordered": sorted(before) == sorted(after) and before != after,
+                    **({'priorities': {'before': old_ranks, 'after': new_ranks}} if old_ranks != new_ranks else {}),
                     "before": list(before),
                     "after": list(after),
                 }
@@ -637,6 +645,7 @@ class ModelCandidateStore:
         revision = hashlib.sha256(data).hexdigest()
         try:
             raw = self._parse(data)
+            pools = _extract_model_pools(raw)
         except ModelConfigError as exc:
             return {
                 "revision": revision,
@@ -654,7 +663,9 @@ class ModelCandidateStore:
         if "execution_targets" in raw:
             candidate["execution_targets"] = _extract_execution_targets(raw)
         if "model_pools" in raw:
-            candidate["model_pools"] = _extract_model_pools(raw)
+            candidate["model_pools"] = pools
+            if pools is not None and raw.get('model_pool_priorities'):
+                candidate['model_pool_priorities'] = raw['model_pool_priorities']
         if 'backend_plugins' in raw:
             candidate['backend_plugins'] = raw['backend_plugins']
         return {
@@ -956,6 +967,9 @@ class ModelCandidateStore:
                 pools = dict(pools_raw or {})
                 pools[pool] = list(targets)
                 raw["model_pools"] = pools
+                ranks = raw.get('model_pool_priorities', {})
+                if isinstance(ranks, dict) and isinstance(ranks.get(pool), dict):
+                    ranks[pool] = {item: value for item, value in ranks[pool].items() if item in targets}
                 self._commit(raw)
                 return self.describe(running)
 

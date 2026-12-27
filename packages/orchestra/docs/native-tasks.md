@@ -34,7 +34,7 @@ orchestra task --channel claude-official --cwd /path/to/project <<'TASK'
 TASK
 ```
 
-官方模式沿用既有 `super` 官方连接准备器：仅覆盖本次进程的官方连接，任务前检查原生订阅认证，不复制认证文件。省略模型时采用既有官方入口默认 `claude-opus-5-5`，收据标记 `model_selection=channel_default`；要保留现有客户端默认模型应使用 `claude-native`。显式模型标记 `explicit`；原生模式未指定模型标记 `native_default`，请求模型为 null。
+官方模式沿用既有 `super` 官方连接准备器：仅覆盖本次进程的官方连接，任务前检查原生订阅认证，不复制认证文件。省略模型时采用既有官方入口默认 `claude-opus-5-6`，收据标记 `model_selection=channel_default`；要保留现有客户端默认模型应使用 `claude-native`。显式模型标记 `explicit`；原生模式未指定模型标记 `native_default`，请求模型为 null。
 
 不添加 `--allowedTools`、`--permission-mode`、跳过权限或忽略配置参数，不移除 `CLAUDECODE`。原生嵌套运行、组织规则或工具权限可以拒绝任务；保留原错误，不自动扩大权限、换模型、换账号、改用其他通道或重放。Orchestra 的执行策略不是 OS 沙箱，也不覆盖用户绕过 CLI 直接启动客户端的路径。
 
