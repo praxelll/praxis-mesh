@@ -218,6 +218,35 @@ token_usage = [None if receipt.get("usage") is None else {
 
 参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system)、[并行编码研究](https://arxiv.org/abs/2610.10263) 和 [Aider 的架构师角色拆分](https://aider.chat/2024/09/26/architect.html)：仅借鉴角色拆分，不引用倍率。
 
+### 正式 API：匹配两组单任务收据
+
+从源码根目录用 `benchmarks.paired.compare(records, baseline, candidate)` 做正式两组比较；它只选择两个指定 `variant`，会拒绝同名、缺组、重复收据或两组 `task_id` 集合不同的输入。每条收据的 `token_usage` 是非重叠调用列表；`split=N` 表示前 N 项归 Super、其余归 Sub，必须是非负整数且不超过列表长度。缺失／`null` 的 `split` 或不完整用量会使该变体的 `super_weighted_tokens`／`sub_weighted_tokens` 为 `null`，但原始加权总量仍按完整用量计算。
+
+```python
+from benchmarks.paired import compare
+
+usage = lambda value: {
+    "input": value, "cacheRead": 200, "cacheWrite": 20, "output": 10
+}
+records = [
+    {"variant": "baseline", "task_id": "case-1", "attempt": 1,
+     "goal_verified": True, "acceptance_evidence": "review/case-1.txt",
+     "elapsed_seconds": 1.2, "cost_usd": None, "human_interventions": 0,
+     "process_exit_code": 0, "split": 1,
+     "token_usage": [usage(100), usage(100)]},
+    {"variant": "candidate", "task_id": "case-1", "attempt": 1,
+     "goal_verified": True, "acceptance_evidence": "review/case-1.txt",
+     "elapsed_seconds": 1.0, "cost_usd": None, "human_interventions": 0,
+     "process_exit_code": 0, "split": 1,
+     "token_usage": [usage(80), usage(80)]},
+]
+print(compare(records, "baseline", "candidate"))
+# {'tasks': 1, 'baseline_successes': 1, 'candidate_successes': 1,
+#  'savings_fraction': 0.10256410256410253}
+```
+
+只有两组全部任务独立验收成功、两组完整用量已知且基线总加权量为正时，`savings_fraction` 才计算为 `1 - candidate_weighted / baseline_weighted`；否则为 `None`。该工具不判断 `task_id` 是否真正等质：必须固定独立验收、任务边界和测试覆盖，并区分自测通过与验收遗漏。
+
 ## 开始真实对照前
 
 1. 固定源码版本、任务清单、初始仓库状态、独立验收方法、模型／Runtime 与权限配置。记录不能固定的实际服务模型、账号、用量、费用为未知，不从别名推断。

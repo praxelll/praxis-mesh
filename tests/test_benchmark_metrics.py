@@ -160,6 +160,68 @@ def test_weighted_tokens_divide_once_after_variant_aggregation():
     assert value["weighted_tokens"] == 0.3
 
 
+def test_split_weighted_tokens_include_failed_retry_and_call_partition():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    value = result([
+        receipt(1, False, token_usage=[usage, usage], split=1),
+        receipt(2, True, token_usage=[usage], split=1),
+    ])
+    assert value["weighted_tokens"] == 0.3
+    assert value["super_weighted_tokens"] == 0.2
+    assert value["sub_weighted_tokens"] == 0.1
+
+
+def test_split_weighted_tokens_use_all_components_and_preserve_first_turn_totals():
+    usage = {"input": 1, "cacheRead": 2, "cacheWrite": 3, "output": 4}
+    call = dict(usage, first_turn_usage=usage)
+    value = result([receipt(token_usage=[call, call], split=1)])
+    assert value["token_totals"] == {key: value * 2 for key, value in usage.items()}
+    assert value["first_turn_token_totals"] == value["token_totals"]
+    assert value["later_turn_token_totals"] == {key: 0 for key in usage}
+    assert value["weighted_tokens"] == pytest.approx(49.9)
+    assert value["super_weighted_tokens"] == pytest.approx(24.95)
+    assert value["sub_weighted_tokens"] == pytest.approx(24.95)
+
+
+def test_split_weighted_tokens_support_all_calls_on_one_side():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    value = result([receipt(token_usage=[usage, usage], split=2)])
+    assert value["super_weighted_tokens"] == 0.2
+    assert value["sub_weighted_tokens"] == 0
+    value = result([receipt(token_usage=[usage, usage], split=0)])
+    assert value["super_weighted_tokens"] == 0
+    assert value["sub_weighted_tokens"] == 0.2
+
+
+def test_split_weighted_tokens_are_unknown_when_split_is_missing():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    value = result([receipt(token_usage=[usage])])
+    assert value["weighted_tokens"] == 0.1
+    assert value["super_weighted_tokens"] is None
+    assert value["sub_weighted_tokens"] is None
+
+
+def test_missing_split_does_not_skip_later_invalid_split():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    with pytest.raises(ValueError, match="split"):
+        result([receipt(token_usage=[usage]), receipt(2, token_usage=[usage], split=-1)])
+
+
+@pytest.mark.parametrize("split", [True, False, 2])
+def test_split_rejects_boolean_and_out_of_range_values(split):
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    with pytest.raises(ValueError, match="split"):
+        result([receipt(token_usage=[usage], split=split)])
+
+
+def test_split_weighted_tokens_divide_after_ten_cache_reads():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    value = result([receipt(token_usage=[usage] * 10, split=3)])
+    assert value["weighted_tokens"] == 1
+    assert value["super_weighted_tokens"] == 0.3
+    assert value["sub_weighted_tokens"] == 0.7
+
+
 @pytest.mark.parametrize("bad", [[], {}, [1], [{"input": False}], [None, {"output": -1}], [{"cacheWrite": 0.5}]])
 def test_invalid_usage_rejected(bad):
     with pytest.raises(ValueError, match="token_usage"):
