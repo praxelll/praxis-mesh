@@ -200,7 +200,9 @@ python -m pytest -q tests/test_benchmark_metrics.py
 
 汇总器不会读取会话或自动归一化 `runner.py` 的异构原始用量。整单对照要在同一行包括主 Agent 的派发、验收和每个 Sub 的用量；同一次调用选逐轮值或完整汇总之一。`elapsed_seconds` 从开始处理到验收结束，不能加总并行时长。只测叶子时另分组，不能与整单比较。
 
-建议比较直接执行（仅限允许直接实现的任务）、一个完整工作块、多个独立模块。用同样的失败证据和接口约定，按交付物而非文件数分组。先保证验收率，再比较单位成本与节约的墙钟时间。参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system) 和 [并行编码研究](https://arxiv.org/abs/2610.10263)：借鉴对照方法，不移植其代理框架或套用其倍率。
+本项目 Orchestra 协作对照固定由 Super 负责规划、Sub 负责全部实现及修复，Super 独立验收，不比较 Super 直接实现。按顺序隔离计划深度、实现并发度、自检范围：同一基线先比较只给接口与补充关键算法和边界；在计划与自检相同的条件下比较单 Sub 整包与双 Sub 并行；再固定分块比较 Sub 局部检查与重复跑回归。各组终验必须一致；反例先证实新验收能抓错，题目修正后全部按最终版评分。
+
+共享准备成本单列，派发、写计划与验收均计入；质量优先，再比较成本和耗时。参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system)、[并行编码研究](https://arxiv.org/abs/2610.10263) 和 [Aider 的架构师角色拆分](https://aider.chat/2024/09/26/architect.html)：仅借鉴角色拆分，不引用倍率。
 
 ## 开始真实对照前
 
