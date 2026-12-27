@@ -34,6 +34,80 @@ print(json.dumps(proposal.to_dict(), ensure_ascii=False, indent=2))
 
 ## 从 Task 到真实执行
 
+### 先规划可选的两叶合包
+
+`Platform.plan_subs(jobs)` 是纯规划：只校验并返回可直接交给
+`Platform.dispatch_subs(execution_id, token, jobs, *, compact=False)` 的普通 jobs，
+不鉴权、不登记、不启动 Runtime，仅产生数据。输入须为 1–4 项；可用同一个非空 `pack`
+明确声明同一信任域内的短任务组。只有恰好两项、`context`、`constraints` 一致、均为轻任务
+（`heavy=False`）、均无 `replaces`、读写类型一致（都只读或都有 `files`），且文件并集不超过
+64 项时才合并；否则保留拆分并移除 `pack`。冲突或非法输入先拒绝，输出按首项顺序；合并
+`goal` 保留每个 key/goal/files，`acceptance` 为带原 key 前缀的逐项条件，共享 context 只传
+一次。pack 只适合能作为一个交付验收的同权限短任务；长探索应拆开，不能把已派发任务改 key
+重跑。
+
+下面的目标都只是只读检查，不虚构 `sub` 或模型配置。规划代码块使用临时 Platform，且只
+调用纯规划；对应的可复制验收命令分别写入两个目标：
+
+```python
+import tempfile
+
+from praxismesh.sdk import Platform
+
+jobs = [
+    {
+        "key": "plan-contract",
+        "goal": "只读检查子任务规划契约",
+        "acceptance": ["python3 -B -m pytest -q tests/test_sub_dispatch.py -k plan_subs"],
+        "context": "仅检查规划结果，不启动 Runtime",
+        "constraints": ["只读"],
+        "pack": "read-only-checks",
+    },
+    {
+        "key": "concurrency-contract",
+        "goal": "只读检查兄弟子任务并发契约",
+        "acceptance": ["python3 -B -m pytest -q tests/test_sub_dispatch.py -k concurrently"],
+        "context": "仅检查规划结果，不启动 Runtime",
+        "constraints": ["只读"],
+        "pack": "read-only-checks",
+    },
+]
+
+with tempfile.TemporaryDirectory() as home, Platform(home) as platform:
+    planned = platform.plan_subs(jobs)
+    assert len(planned) == 1
+    # planned 仍只是数据；不会自动执行，也没有派发任何目标。
+```
+
+上例的反例是把两个不同的 `pack`、不同的 `context` 或一个 `heavy=True` 目标强行合并；
+规划应保留拆分而不是伪造合包。另一个反例是把 `plan_subs` 当作派发：它不会启动 Runtime，
+所以不能用规划返回值代替后续的真实验收。`-k plan_subs` 覆盖合包、拆分和非法输入；
+`-k concurrently` 覆盖两个兄弟目标必须并发到达的情况，串行实现会在 barrier 处失败。
+
+独立的已授权派发必须由宿主在**另一个已经获授权且仍保持打开的 Platform 实例**上单独调用，
+并保留原始回执后再独立验收：
+
+```python
+# platform 是另一个已授权且仍打开的 Platform 实例；不是已关闭或刚刚销毁的实例。
+result = platform.dispatch_subs(execution_id, token, planned, compact=True)
+for item in result["results"]:
+    if item["status"] != "succeeded":
+        print("子任务失败：", item)
+        continue  # 失败结果不保证有 run_id，也不能在此处拆分重放。
+    run = platform.tasks.get_run(item["run_id"])  # 成功项才取原始 Run 回执
+    assert run.status in {"succeeded", "failed", "blocked", "unknown"}
+    # 按每项 acceptance 和实际证据独立验收；成功不等于目标已完成。
+# 只有尚未派发、且规划/输入不适合合包时，才可回退为拆分 jobs。
+# 已返回的失败结果不得复用原 key 静默重放；修正后另行取得授权并使用新 key 与 replaces=原 key。
+```
+
+`compact=True` 只压缩成功项为 `key/status/run_id`，失败项保留原结果；默认返回不变。
+上述 pack 规则来自有限历史对照，不能当作生产默认：Plan7 两独立模块含修复直接加权分包
+198424、合包 242338；Plan8 合包不自检 137818、合包仅数值自检 138054（差 0.17%，分摊会翻转）。
+验收条件应写具体反例和可复制的 `pytest` 命令。Pi 直连不经过此 SDK，需遵循其原生派工契约。
+
+### 独立路径：显式执行 `execute_proposal`
+
 `execute_proposal` 只供已获任务与资源授权的宿主调用。它读取真实 Task、调用同一 `propose`，按所需等级读取显式绑定，再调用一次 `Platform.run` 或 `Platform.program`。不会遍历候选执行、创建模型池或在失败后自行换目标。
 
 ```python

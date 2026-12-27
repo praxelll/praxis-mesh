@@ -289,10 +289,15 @@ class Platform:
                             context=context, constraints=constraints, sub=sub, compute=compute,
                             replaces=replaces, files=files, heavy=heavy)
 
-    def dispatch_subs(self, execution_id, token, jobs):
+    def plan_subs(self, jobs):
+        """纯规划显式的两项叶子合包；不鉴权、不登记、不启动 Runtime。"""
+        from .delegation import plan_subs
+        return plan_subs(jobs)
+
+    def dispatch_subs(self, execution_id, token, jobs, *, compact=False):
         """同批并行，按输入顺序返回每个叶子的实际结果；不自动验收或重试。"""
         from .delegation import dispatch_subs
-        return dispatch_subs(self, execution_id, token, jobs)
+        return dispatch_subs(self, execution_id, token, jobs, compact=compact)
 
     def subtasks(self, execution_id, token):
         return self.organization.subtasks(execution_id, token)

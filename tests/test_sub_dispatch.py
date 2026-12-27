@@ -343,6 +343,145 @@ def test_legacy_task_run_still_blocks_leaves(setup):
         "SELECT id FROM runs WHERE task_id=?", (parent.id,))] == ["legacy"]
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_plan_subs_merges_explicit_pair_and_dispatches_compact_once(setup, compact):
+    platform, workspace, organization, project, _ = setup
+    parent, appointment, execution = _parent(platform, workspace, organization)
+    jobs = [
+        {
+            "key": "left", "goal": "生成 once.txt 的左半部分",
+            "acceptance": ["左侧验收"], "context": "共享上下文",
+            "constraints": ["同一约束"], "sub": "small-slot",
+            "files": ["src/left.py"], "pack": "once-pack",
+        },
+        {
+            "key": "right", "goal": "生成 once.txt 的右半部分",
+            "acceptance": ["右侧验收"], "context": "共享上下文",
+            "constraints": ["同一约束"], "sub": "small-slot",
+            "files": ["src/right.py"], "pack": "once-pack",
+        },
+    ]
+    original = [job.copy() for job in jobs]
+
+    planned = platform.plan_subs(jobs)
+
+    assert jobs == original
+    assert len(planned) == 1
+    merged = planned[0]
+    assert merged["key"] == "once-pack"
+    assert "left" in merged["goal"] and "生成 once.txt 的左半部分" in merged["goal"]
+    assert "right" in merged["goal"] and "生成 once.txt 的右半部分" in merged["goal"]
+    assert {"src/left.py", "src/right.py"} == set(merged["files"])
+    assert "src/left.py" in merged["goal"] and "src/right.py" in merged["goal"]
+    assert merged["context"] == "共享上下文"
+    assert len(merged["acceptance"]) == 2
+    assert all(key in item and text in item for item, (key, text) in zip(
+        merged["acceptance"], (("left", "左侧验收"), ("right", "右侧验收"))))
+    assert "pack" not in merged
+
+    result = platform.dispatch_subs(execution.id, appointment.token, planned, compact=compact)
+    assert result["all_succeeded"] is True
+    assert len(result["results"]) == 1
+    dispatched = result["results"][0]
+    assert set(dispatched) == {"key", "status", "run_id" if compact else "run"}
+    assert dispatched["key"] == "once-pack" and dispatched["status"] == "succeeded"
+    run_id = dispatched["run_id"] if compact else dispatched["run"]["id"]
+    assert run_id
+    assert platform.tasks.get_run(run_id).status == "succeeded"
+    rows = platform.subtasks(execution.id, appointment.token)
+    assert len(rows) == 1
+    assert rows[0]["acceptance"] == merged["acceptance"]
+    assert rows[0]["run_id"] == run_id
+    assert {"src/left.py", "src/right.py"} == set(rows[0]["files"])
+    prompt = (project / "child-prompt-once.txt").read_text()
+    assert "共享上下文" in prompt
+    assert "src/left.py" in prompt and "src/right.py" in prompt
+    assert "left" in prompt and "right" in prompt
+    assert "左侧验收" in prompt and "右侧验收" in prompt
+    assert platform.tasks.get(parent.id).status == "running"
+
+    again = platform.dispatch_subs(execution.id, appointment.token, planned, compact=compact)
+    assert again == result
+    assert len(platform.subtasks(execution.id, appointment.token)) == 1
+
+
+def test_plan_subs_keeps_incompatible_pairs_split(setup):
+    platform, _workspace, _organization, _project, _ = setup
+    cases = [
+        ("context", {"context": "different"}),
+        ("constraints", {"constraints": ["different"]}),
+        ("sub", {"sub": "other-slot"}),
+        ("heavy", {"heavy": True}),
+        ("replaces", {"replaces": "old-leaf"}),
+        ("read-write type", {"files": []}),
+        ("file union", {"files": [f"src/{i}.py" for i in range(64)]}),
+    ]
+    for _name, change in cases:
+        left = {"key": "left", "goal": "g-left", "acceptance": ["left-ok"],
+                "context": "same", "constraints": ["same"], "sub": "small-slot",
+                "files": ["src/left.py"], "pack": "bundle"}
+        right = {"key": "right", "goal": "g-right", "acceptance": ["right-ok"],
+                 "context": "same", "constraints": ["same"], "sub": "small-slot",
+                 "files": ["src/right.py"], "pack": "bundle"}
+        right.update(change)
+        planned = platform.plan_subs([left, right])
+        assert [job["key"] for job in planned] == ["left", "right"]
+        assert all("pack" not in job for job in planned)
+
+
+def test_plan_subs_keeps_original_context_when_only_outer_whitespace_differs(setup):
+    platform, _workspace, _organization, _project, _ = setup
+    jobs = [
+        {"key": "left", "goal": "g-left", "acceptance": ["left-ok"],
+         "context": "共享上下文", "constraints": ["same"], "sub": "small-slot",
+         "files": ["src/left.py"], "pack": "bundle"},
+        {"key": "right", "goal": "g-right", "acceptance": ["right-ok"],
+         "context": " 共享上下文 ", "constraints": ["same"], "sub": "small-slot",
+         "files": ["src/right.py"], "pack": "bundle"},
+    ]
+
+    planned = platform.plan_subs(jobs)
+
+    assert [job["key"] for job in planned] == ["left", "right"]
+    assert [job["context"] for job in planned] == ["共享上下文", " 共享上下文 "]
+    assert all("pack" not in job for job in planned)
+
+
+@pytest.mark.parametrize("jobs, message", [
+    ([{"key": "x", "goal": "g", "acceptance": ["ok"], "pack": "p"},
+      {"key": " x ", "goal": "h", "acceptance": ["ok"], "pack": "p"}], "重复"),
+    ([{"key": "p", "goal": "g", "acceptance": ["ok"], "pack": "p"},
+      {"key": "other", "goal": "h", "acceptance": ["ok"]}], "pack 不能"),
+    ([{"key": "a", "goal": "g", "acceptance": ["ok"], "files": ["pkg"], "pack": "p"},
+      {"key": "b", "goal": "h", "acceptance": ["ok"], "files": ["pkg/x.py"], "pack": "p"}], "写入范围冲突"),
+    ([{"key": "a", "goal": "g", "acceptance": "not-an-array"}], "数组"),
+    ([{"key": str(i), "goal": "g", "acceptance": ["ok"]} for i in range(5)], "1–4"),
+])
+def test_plan_subs_rejects_invalid_input_before_planning(setup, jobs, message):
+    platform, _workspace, _organization, _project, _ = setup
+    with pytest.raises(ValueError, match=message):
+        platform.plan_subs(jobs)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_plan_subs_default_dispatch_result_and_failed_run_are_unchanged(setup, compact):
+    platform, workspace, organization, _project, _ = setup
+    _, appointment, execution = _parent(platform, workspace, organization)
+    planned = platform.plan_subs([{
+        "key": "bad", "goal": "fail-me", "acceptance": ["失败验收"],
+    }])
+    result = platform.dispatch_subs(execution.id, appointment.token, planned, compact=compact)
+
+    assert result["all_succeeded"] is False
+    failed = result["results"][0]
+    assert set(failed) == {"key", "status", "run"}
+    assert failed["key"] == "bad" and failed["status"] == "failed"
+    assert failed["run"]["id"]
+    assert platform.tasks.get_run(failed["run"]["id"]).status == "failed"
+    rows = platform.subtasks(execution.id, appointment.token)
+    assert len(rows) == 1 and rows[0]["run_id"] == failed["run"]["id"]
+
+
 def test_v8_database_upgrades_single_run_index_in_place(tmp_path):
     import sqlite3
     home = tmp_path / "old"

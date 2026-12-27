@@ -141,24 +141,131 @@ def _error(exc):
     return {'type': type(exc).__name__, 'message': str(exc)}
 
 
-def dispatch_subs(platform, execution_id, token, jobs):
-    """同批并行派发 1–4 个独立叶子；每个线程独立连接。按输入顺序返回，不排队、不重试、不自动验收。"""
+def _validate_job_batch(jobs, *, planning=False):
+    """Check batch shape and capacity; normalize leaf values only for pure planning."""
     if not isinstance(jobs, list) or not 1 <= len(jobs) <= MAX_ACTIVE_LEAVES:
         raise ValueError(f'jobs 必须是 1–{MAX_ACTIVE_LEAVES} 项的数组')
+    fields = JOB_FIELDS | ({'pack'} if planning else set())
+    normalized = []
     keys = []
     for index, job in enumerate(jobs):
         if not isinstance(job, dict) or not {'key', 'goal', 'acceptance'} <= job.keys():
             raise ValueError(f'jobs[{index}] 必须是含 key、goal、acceptance 的对象')
-        if unknown := sorted(set(job) - JOB_FIELDS):
+        if unknown := sorted(set(job) - fields):
             raise ValueError(f'jobs[{index}] 含未知字段：{", ".join(unknown)}')
-        keys.append(job['key'])
+        if planning:
+            if not isinstance(job['acceptance'], (list, tuple)):
+                raise ValueError(f'jobs[{index}].acceptance 必须是文本数组')
+            constraints = job.get('constraints', ())
+            if not isinstance(constraints, (list, tuple)):
+                raise ValueError(f'jobs[{index}].constraints 必须是文本数组')
+            key, goal = text(job['key'], 'subtask key'), text(job['goal'], 'subtask goal')
+            acceptance = texts(job['acceptance'], 'subtask acceptance', required=True)
+            constraints = texts(constraints, 'subtask constraints')
+            context = job.get('context', '')
+            if not isinstance(context, str) or len(context) > 64000:
+                raise ValueError('subtask context 必须是长度不超过 64000 的文本')
+            sub = text(job['sub'], 'sub') if job.get('sub') is not None else None
+            replaces = text(job['replaces'], 'replaces') if job.get('replaces') is not None else None
+            if replaces == key:
+                raise ValueError('replaces 不能指向自身')
+            files, heavy = leaf_scope(job.get('files'), job.get('heavy', False))
+            item = dict(job)
+            item.update(key=key, goal=goal, acceptance=list(acceptance), constraints=list(constraints),
+                        context=context, files=files, heavy=heavy)
+            if 'sub' in job:
+                item['sub'] = sub
+            if 'replaces' in job:
+                item['replaces'] = replaces
+            if planning and 'pack' in job:
+                item['pack'] = text(job['pack'], 'pack')
+        else:
+            # Keep per-leaf value validation in launch(), but preflight shared scope.
+            files, heavy = leaf_scope(job.get('files'), job.get('heavy', False))
+            item = dict(job, files=files, heavy=heavy)
+        normalized.append(item)
+        keys.append(item['key'])
+
     if len(set(map(str, keys))) != len(keys):
         raise ValueError('同批 jobs 的 key 不能重复')
-    # 先串行预检整批的写范围与重作业，冲突时一个都不启动。
-    scoped = [dict(job, files=leaf_scope(job.get('files'), job.get('heavy', False))[0],
-                   heavy=job.get('heavy', False)) for job in jobs]
-    for index, job in enumerate(scoped):
-        check_capacity(job, scoped[:index])
+    if planning:
+        for job in normalized:
+            if 'pack' in job and job['pack'] in keys:
+                raise ValueError('pack 不能与任一 key 冲突')
+    # 先串行预检整批的写范围与重作业，冲突时规划或派发都不继续。
+    for index, job in enumerate(normalized):
+        check_capacity(job, normalized[:index])
+    return normalized
+
+
+def _can_pack(left, right):
+    """Return whether two explicitly grouped jobs preserve the leaf contract."""
+    if (left.get('context', '') != right.get('context', '')
+            or left.get('constraints', []) != right.get('constraints', [])
+            or left.get('sub') != right.get('sub')
+            or left.get('heavy') is not False or right.get('heavy') is not False
+            or left.get('replaces') is not None or right.get('replaces') is not None
+            or bool(left.get('files')) != bool(right.get('files'))):
+        return False
+    files = set(left.get('files') or ()) | set(right.get('files') or ())
+    return len(files) <= 64
+
+
+def _merge_jobs(left, right, pack):
+    files = sorted(set(left.get('files') or ()) | set(right.get('files') or ())) or None
+    subgoals = [
+        {'key': left['key'], 'goal': left['goal'], 'files': left.get('files')},
+        {'key': right['key'], 'goal': right['goal'], 'files': right.get('files')},
+    ]
+    acceptance = []
+    for job in (left, right):
+        for condition in job['acceptance']:
+            # Keep the original key as a visible prefix while encoding the condition
+            # so delimiters in either value cannot make two requirements ambiguous.
+            acceptance.append(f"{job['key']}: {encode(condition)}")
+    return {
+        'key': pack,
+        'goal': encode({'subgoals': subgoals}),
+        'acceptance': acceptance,
+        'context': left.get('context', ''),
+        'constraints': list(left.get('constraints', ())),
+        'sub': left.get('sub'),
+        'files': files,
+        'heavy': False,
+    }
+
+
+def plan_subs(jobs):
+    """Purely plan explicit two-job packs; never authenticates, registers, or runs anything."""
+    normalized = _validate_job_batch(jobs, planning=True)
+    groups = {}
+    for index, job in enumerate(normalized):
+        if 'pack' in job:
+            groups.setdefault(job['pack'], []).append(index)
+
+    planned = []
+    emitted = set()
+    for index, job in enumerate(normalized):
+        if index in emitted:
+            continue
+        pack = job.get('pack')
+        members = groups.get(pack, []) if pack is not None else []
+        if len(members) == 2 and members[0] == index and _can_pack(
+                normalized[members[0]], normalized[members[1]]):
+            other = members[1]
+            planned.append(_merge_jobs(job, normalized[other], pack))
+            emitted.update(members)
+            continue
+        planned.append({key: value for key, value in job.items() if key != 'pack'})
+        emitted.add(index)
+    return planned
+
+
+def dispatch_subs(platform, execution_id, token, jobs, *, compact=False):
+    """同批并行派发 1–4 个独立叶子；按输入顺序返回，不排队、不重试、不自动验收。"""
+    if type(compact) is not bool:
+        raise ValueError('compact 必须是明确 bool')
+    scoped = _validate_job_batch(jobs)
     platform.organization._execution(execution_id, token)
     from .plugin_targets import describe
     from .plugins import PluginManager
@@ -171,6 +278,8 @@ def dispatch_subs(platform, execution_id, token, jobs):
         try:
             with Platform(home, runtime_factory=factory) as api:
                 run = dispatch_sub(api, execution_id, token, catalog=catalog, **job)
+                if compact and run.status == 'succeeded':
+                    return {'key': job['key'], 'status': run.status, 'run_id': run.id}
                 return {'key': job['key'], 'status': run.status, 'run': asdict(run)}
         except Exception as exc:
             return {'key': job['key'], 'status': 'error', 'error': _error(exc)}
