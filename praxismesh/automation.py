@@ -209,7 +209,7 @@ class AutomationService:
             raise ValueError("limit must be1–1000")
         self.job(job_id)
         ids = self.store.connection.execute("SELECT id FROM automation_triggers WHERE job_id=? "
-                                            "ORDER BY created_at,id LIMIT ?", (job_id, limit)).fetchall()
+                                            "ORDER BY created_at DESC,rowid DESC LIMIT ?", (job_id, limit)).fetchall()
         return [self.trigger(row[0]) for row in ids]
 
     def _enqueue(self, db, job, source, key, payload, now):

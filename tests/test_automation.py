@@ -453,3 +453,15 @@ def test_payload_limits_trigger_type_and_public_event_privacy(fixture):
         service.tick(limit=1000)
     with pytest.raises(ValueError):
         service.set_enabled("job", "yes")
+
+
+def test_trigger_history_returns_the_latest_records_first(fixture):
+    _, service, _, clock, workspace_id, _ = fixture
+    service.create_job("busy", workspace_id=workspace_id, callback="platform-task")
+    service.set_enabled("busy", True)
+    for number in range(105):
+        clock.now += number % 2  # Some records share a timestamp; insertion order breaks the tie.
+        service.manual("busy", request_id=f"request-{number}")
+    keys = [row["event_key"] for row in service.triggers("busy")]
+    assert keys == [f"manual:request-{number}" for number in range(104, 4, -1)]
+    assert [row["event_key"] for row in service.triggers("busy", limit=1)] == ["manual:request-104"]
