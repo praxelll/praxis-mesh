@@ -39,6 +39,8 @@ def _cpa_parses_user_id(body: dict | None) -> bool:
         return False
     if _CPA_USER_SUFFIX.search(user.strip()):
         return True
+    if not user.lstrip().startswith("{"):
+        return False
     try:
         parsed = json.loads(user)
     except ValueError:
@@ -61,8 +63,8 @@ def claude_cache_headers(headers: dict[str, str], body: dict | None = None,
     )
     if session_id and not any(name == "x-claude-code-session-id" for name, _ in found) \
             and not _cpa_parses_user_id(body):
-        value = session_id if _CACHE_ID.fullmatch(session_id) else \
-            "sess-" + hashlib.sha1(session_id.encode("utf-8")).hexdigest()[:16]
+        # 路由头可能包含客户端私有标识。即使能作为合法头值，也不能原样外发。
+        value = "sess-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
         found = (("x-claude-code-session-id", value), *found)
     return found
 

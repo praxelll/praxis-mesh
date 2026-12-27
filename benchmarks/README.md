@@ -177,6 +177,7 @@ python -m pytest -q tests/test_benchmark_metrics.py
 | `acceptance_evidence` | 成功时必须给出独立目标验收证据的位置／说明；退出码不够 |
 | `elapsed_seconds` | 本次尝试的有限非负实测时长 |
 | `cost_usd` | 本次尝试实际成本；未知或官方用量无法换算时填 null，不填 0 |
+| `token_usage` | 可选，按调用记录主 Agent 和所有叶子的非重叠用量，例见下文；漏报调用用 null 占位 |
 | `human_interventions` | 非负整数；未记录时填 null |
 | `process_exit_code` | 原始整数或 null，与目标验收分开 |
 
@@ -192,6 +193,14 @@ python -m pytest -q tests/test_benchmark_metrics.py
 - Nonzero Process Exits：保留非零原始退出次数。退出 0 不证明目标完成，退出非零也不覆盖独立目标证据。
 
 `cost_complete` 只表示输入收据中的成本字段已知，不证明收据集合覆盖了全部历史。汇总器不检查遗漏的任务、缺号尝试或实验中途被丢弃的样本。
+
+## 多 Agent 单任务对照
+
+在已审阅的一行尝试中加上 `"token_usage":[{"input":100,"cacheRead":200,"cacheWrite":20,"output":10}]`，对应 195 个加权 token。`weighted_tokens` 为各次尝试（含失败）之和，按未缓存输入 + 0.1 × 缓存读 + 1.25 × 缓存写 + 5 × 输出计，不是账单。`weighted_tokens_per_successful_task` 再除以独立验收成功的任务数；无成功或有未知任务时该比值为 null。缺调用、缺分量或没给用量则两项都未知。不能把包含缓存的输入直接当 `input`，也不再累加 `totalTokens` 或已经包含的推理 token。
+
+汇总器不会读取会话或自动归一化 `runner.py` 的异构原始用量。整单对照要在同一行包括主 Agent 的派发、验收和每个 Sub 的用量；同一次调用选逐轮值或完整汇总之一。`elapsed_seconds` 从开始处理到验收结束，不能加总并行时长。只测叶子时另分组，不能与整单比较。
+
+建议比较直接执行（仅限允许直接实现的任务）、一个完整工作块、多个独立模块。用同样的失败证据和接口约定，按交付物而非文件数分组。先保证验收率，再比较单位成本与节约的墙钟时间。参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system) 和 [并行编码研究](https://arxiv.org/abs/2610.10263)：借鉴对照方法，不移植其代理框架或套用其倍率。
 
 ## 开始真实对照前
 

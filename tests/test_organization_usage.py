@@ -43,6 +43,17 @@ def recorded(world, receipt, *, task=None, internal=None, included=False):
     return task, execution, run
 
 
+def test_pi_leaf_usage_is_attributed_only_with_an_explicit_protocol(world):
+    raw = {'input': 5, 'output': 7, 'cacheRead': 13, 'cacheWrite': 2, 'totalTokens': 27, 'reasoning': 4}
+    recorded(world, {'usage': raw}, internal={'native_protocol': 'pi-json', 'usage': raw})
+    usage = organization_usage(world[1], world[3].id)
+    assert usage['reported_tokens'] == usage['tasks'][0]['reported_tokens'] == {
+        'input_tokens': 5, 'output_tokens': 7, 'cache_read_input_tokens': 13,
+        'cache_creation_input_tokens': 2, 'total_tokens': 27,
+    }
+    assert usage['token_status'] == 'partial' and usage['cost_usd'] is None
+
+
 def test_independent_receipts_attribute_internal_work_without_registering_agents(world):
     platform, service, _, org, role, agent = world
     task, _, _ = recorded(world, {'cost_usd': 1.25, 'usage': {'input_tokens': 10, 'output_tokens': 4}},

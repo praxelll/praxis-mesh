@@ -30,9 +30,9 @@ description: 当用户要持久组织任务、角色接管或共享知识时接�
 praxismesh org lifecycle start /path/to/project orchestra --model <SUPER_TARGET_ID>
 ```
 
-认领后，Super 只做调查、拆分和独立运行验证，禁止亲自做任何具体实现（哪怕一行）。把目标拆成一个或多个稳定 key 的叶子，逐项派给 Sub；Sub 不递归、不再派工。`--sub` 省略时走 canonical Sub；调用新版 Orchestra 插件的专用入口时用 `--sub-only`，避免插件回落到 Super。失败只能修复或替换失败叶子，不能把失败切成 Super，也不要重放已使用的 key。
+认领后，Super 只做调查、拆分和独立运行验证，禁止亲自做任何具体实现（哪怕一行）。按独立交付物分块，给每块一个稳定 key。共享上下文的小修复交给一个 Sub，用多个 `--accept` 分别验收；大功能先定接口，再把可独立验证的模块并行派出。仅附必要的接口和已有失败证据。Sub 不递归、不再派工。`--sub` 省略时走 canonical Sub；调用新版 Orchestra 插件的专用入口时用 `--sub-only`，避免插件回落到 Super。失败只能修复或替换失败叶子，不能把失败切成 Super，也不要重放已使用的 key。
 
-互不依赖的叶子用 `dispatch-batch` 同轮并行，不要逐个串行等待。同一父 Execution 的不同叶子可以并行：`dispatch-batch` 用独立连接同时启动并按输入顺序返回各自真实终态（任一未成功则退出码 2），HTTP 为 `POST /api/executions/{id}/dispatch-batch`（`execute: true`），MCP 为执行模式下的 `execution_dispatch_batch`。单个 `dispatch` 也可用 `--file`/`--heavy` 声明范围。在途叶子至多 4 个，声明的独占 files 不得重叠，heavy 同时至多一个；违反时整批在启动前被拒绝，不排队、不重试、不自动验收。files 是协作约定，不是 OS 沙箱。
+互不依赖的叶子用 `dispatch-batch` 同轮并行，等整批返回再集成，不轮询或重复探索。同一父 Execution 的不同叶子可以并行：`dispatch-batch` 用独立连接同时启动并按输入顺序返回各自真实终态（任一未成功则退出码 2），HTTP 为 `POST /api/executions/{id}/dispatch-batch`（`execute: true`），MCP 为执行模式下的 `execution_dispatch_batch`。单个 `dispatch` 也可用 `--file`/`--heavy` 声明范围。在途叶子至多 4 个，声明的独占 files 不得重叠，heavy 同时至多一个；违反时整批在启动前被拒绝，不排队、不重试、不自动验收。files 是协作约定，不是 OS 沙箱。
 
 ```bash
 # 叶子只在明确 --execute 时派发；每个 --accept/--constraint 可重复

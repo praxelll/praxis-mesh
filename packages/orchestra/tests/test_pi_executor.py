@@ -67,6 +67,14 @@ def test_new_agent_start_invalidates_previous_end():
     assert receipt["tool_errors"] == 1
 
 
+def test_partial_turn_usage_does_not_report_a_false_total():
+    first = assistant(stop="toolUse", usage={"input": 123, "output": 2, "cacheRead": 9, "totalTokens": 134})
+    last = assistant(usage={"output": 4, "cacheWrite": 12})
+    receipt, code, _ = parse(events({"type": "agent_end", "messages": [first, last]}))
+    assert code == 0 and receipt["turns"] == 2
+    assert receipt["usage"] == {"output": 6}
+
+
 def test_success_requires_stop_provider_text_and_sums_usage():
     first = {**assistant(stop="toolUse"), "content": [{"type": "toolCall", "name": "read"}]}
     out = events({"type": "session", "id": "s1"},

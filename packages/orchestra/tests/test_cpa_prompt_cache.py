@@ -125,8 +125,17 @@ def test_unparseable_client_identity_gets_gateway_session(tmp_path, monkeypatch,
     sent = _send(tmp_path, monkeypatch, [({}, False), ({}, True)], user_id=user_id)
     keys = [req.headers.get(SESSION) for req in sent]
     assert keys[0] and keys[0] == keys[1]
-    assert keys[0].startswith("uid-" if user_id else "sess-")
+    assert keys[0].startswith("sess-")
     assert AGENT not in sent[0].headers
+
+
+@pytest.mark.parametrize("header", ["x-session-id", "x-conversation-id", "x-opencode-session"])
+def test_generic_routing_identity_never_sent_verbatim(tmp_path, monkeypatch, header):
+    sent = _send(tmp_path, monkeypatch, [({header: key}, False) for key in ("private-A", "private-B", "private-A")],
+                 user_id="pi-example")
+    a, b, again = [req.headers[SESSION] for req in sent]
+    assert a == again and a != b
+    assert all(header not in req.headers and "private" not in req.headers[SESSION] for req in sent)
 
 
 def test_cpa_parseable_suffix_is_left_to_cpa(tmp_path, monkeypatch):

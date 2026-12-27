@@ -31,10 +31,16 @@ def _amount(value):
     return Decimal(str(value))
 
 
-def _tokens(value):
+_PI_TOKEN_FIELDS = {
+    'input': 'input_tokens', 'output': 'output_tokens', 'totalTokens': 'total_tokens',
+    'cacheRead': 'cache_read_input_tokens', 'cacheWrite': 'cache_creation_input_tokens',
+}
+
+
+def _tokens(value, fields=_TOKEN_FIELDS):
     if not isinstance(value, dict):
         return {}
-    return {target: value[key] for key, target in _TOKEN_FIELDS.items()
+    return {target: value[key] for key, target in fields.items()
             if key in value and type(value[key]) is int and value[key] >= 0}
 
 
@@ -47,10 +53,11 @@ def _measure(row):
     result = row.pop('result')
     receipt = _receipt(result)
     session = receipt.get('session_id') or row.get('session_id')
+    fields = _PI_TOKEN_FIELDS if receipt.get('native_protocol') == 'pi-json' else _TOKEN_FIELDS
     row.update(requested_model=result.get('requested_model'), served_model=receipt.get('served_model'),
                session_id=session if isinstance(session, str) and session else None,
                included_in_run_id=result.get('included_in_run_id'),
-               usage=_tokens(receipt.get('usage')), token_scope='invocation',
+               usage=_tokens(receipt.get('usage'), fields), token_scope='invocation',
                cost_usd=None, cost_scope=('session_tree' if row['runtime'] == 'claude-code' and 'cost_usd' not in receipt else 'invocation'),
                cost_kind='reported', issues=[])
     # 不把 modelUsage 和 usage 相加：前者包含原生子调用，后者可能只有主循环。

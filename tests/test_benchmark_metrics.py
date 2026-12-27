@@ -27,6 +27,31 @@ def test_failed_attempts_count_toward_cost_and_time():
     assert value["seconds_per_successful_task"] == 4
 
 
+def test_weighted_tokens_include_all_workers_and_failed_attempts_not_usd():
+    call = dict(input=10, cacheRead=20, cacheWrite=3, output=4, totalTokens=37, reasoning=2)
+    value = result([receipt(1, False, token_usage=[call]), receipt(2, token_usage=[call, call]),
+                    receipt(task_id="other", token_usage=[call])])
+    assert value["weighted_tokens"] == 143
+    assert value["weighted_tokens_per_successful_task"] == 71.5
+    assert value["total_cost_usd"] == 3
+    assert result([receipt(success=False, token_usage=[call])])["weighted_tokens_per_successful_task"] is None
+    unknown = result([receipt(token_usage=[call]), receipt(task_id="other", success=None, token_usage=[call])])
+    assert unknown["weighted_tokens_per_successful_task"] is None
+
+
+@pytest.mark.parametrize("missing", [None, [None], [{}], [dict(input=2, cacheRead=2, output=1)]])
+def test_missing_token_usage_is_not_zero(missing):
+    zero = dict(input=0, cacheRead=0, cacheWrite=0, output=0)
+    assert result([receipt(token_usage=[zero])])["weighted_tokens_per_successful_task"] == 0
+    assert result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])["weighted_tokens"] is None
+
+
+@pytest.mark.parametrize("bad", [[], {}, [1], [{"input": False}], [None, {"output": -1}], [{"cacheWrite": 0.5}]])
+def test_invalid_usage_rejected(bad):
+    with pytest.raises(ValueError, match="token_usage"):
+        result([receipt(token_usage=bad)])
+
+
 def test_missing_cost_is_not_zero():
     value = result([receipt(cost=None)])
     assert value["total_cost_usd"] is None

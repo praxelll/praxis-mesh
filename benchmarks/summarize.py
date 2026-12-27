@@ -42,6 +42,32 @@ def validate(record: dict) -> dict:
     return record
 
 
+def _weighted_units(record):
+    """非重叠 token 分量；以 1/20 个未缓存输入 token 为单位整数累加。"""
+    parts = record.get("token_usage")
+    if parts is None:
+        return None
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("token_usage 必须为非空调用列表或 null")
+    total = 0
+    incomplete = False
+    for part in parts:
+        if part is None:
+            incomplete = True
+            continue
+        if not isinstance(part, dict):
+            raise ValueError("token_usage 每项必须是对象或 null")
+        for key, weight in (("input", 20), ("cacheRead", 2), ("cacheWrite", 25), ("output", 100)):
+            value = part.get(key)
+            if value is None:
+                incomplete = True
+            elif type(value) is not int or value < 0:
+                raise ValueError(f"token_usage.{key} 必须是非负整数或 null")
+            else:
+                total += weight * value
+    return None if incomplete else total
+
+
 def summarize(records: list[dict]) -> dict:
     variants = defaultdict(list)
     seen = set()
@@ -72,11 +98,17 @@ def summarize(records: list[dict]) -> dict:
         costs_known = all(row.get("cost_usd") is not None for row in attempts)
         interventions_known = all(row.get("human_interventions") is not None for row in attempts)
         cost = sum(row["cost_usd"] for row in attempts) if costs_known else None
+        units = [_weighted_units(row) for row in attempts]
+        weighted = None if None in units else sum(units) / 20
         elapsed = sum(row["elapsed_seconds"] for row in attempts)
         results[variant] = {
             "tasks": len(tasks), "attempts": len(attempts),
             "successful_tasks": succeeded, "unknown_tasks": unknown,
             "task_success_rate": succeeded / len(tasks) if not unknown else None,
+            "weighted_tokens": weighted,
+            "weighted_tokens_per_successful_task": (
+                weighted / succeeded if weighted is not None and succeeded and not unknown else None
+            ),
             "total_cost_usd": cost,
             "cost_per_successful_task_usd": cost / succeeded if cost is not None and succeeded else None,
             "total_attempt_seconds": elapsed,

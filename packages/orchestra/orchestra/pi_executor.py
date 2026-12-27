@@ -14,7 +14,8 @@ from .targets import ExecutionTarget
 PROVIDER = "orchestra"
 # Pi 默认把 AGENTS.md 中的宿主身份注入子进程；这里明确叶子身份，扩展在 worker 模式也不注册派工工具。
 WORKER_PROMPT = ("你是 Orchestra 派发的叶子 Sub，不是 Super。只完成本任务与其明确的文件范围；"
-                 "不得再派发 Sub。无法完成时如实报告阻塞和已做工作，不声称未验证的成功。")
+                 "不得再派发 Sub。复用已给的故障证据和接口约定，合并独立的定向读取，按验收项测试。"
+                 "简报工件、实测结果、错误和未完成项；不声称未验证的成功。")
 _REMAINED = "Pi 退出后其进程组仍有残留；已按本调用拥有的进程组清理，不能确认任务完成"
 
 
@@ -30,6 +31,7 @@ def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
         raise ValueError("缺少消息列表")
     usage: dict = {}
     turns = 0
+    reported = Counter()
     for message in messages:
         if not isinstance(message, dict):
             raise TypeError("消息格式错误")
@@ -51,6 +53,11 @@ def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
                 if isinstance(total, float) and not math.isfinite(total):
                     raise ValueError("用量不是有限数")
                 usage[_string(key)] = total
+                reported[key] += 1
+    # 有一轮漏报就没有可信的整单总量，不能把局部数字交给成本比较器。
+    for key in ("input", "output", "cacheRead", "cacheWrite", "totalTokens"):
+        if reported[key] != turns:
+            usage.pop(key, None)
     last = messages[-1]
     if last.get("role") != "assistant" or not isinstance(last.get("content"), list):
         raise ValueError("末条消息不是有效的 assistant 回复")
