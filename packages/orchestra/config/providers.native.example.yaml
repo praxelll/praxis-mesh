@@ -15,4 +15,4 @@ execution_targets:
     provider: null
 model_pools:
   agentos-superior: [claude-personal]
-  agentos-subordinate: [claude-personal]
+  # Opus 5.6 仅用于 Super。另行登记 Sub 目标后再配置 agentos-subordinate。

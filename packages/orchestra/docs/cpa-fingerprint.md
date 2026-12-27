@@ -21,12 +21,14 @@ settings:
 
 ## 池优先级
 
-可选顶层配置，目标 ID 必须属于对应的 `model_pools` 池。例如：
+可选顶层配置，目标 ID 必须属于对应的 `model_pools` 池。以下示例把 `claude-pro`（Opus 5.6）仅放在 Super，Sub 只用两条 CPA Luna。已有 Super 池应保留其余成员。
 
 ```yaml
+model_pools:
+  agentos-superior: [claude-pro]
+  agentos-subordinate: [cpa-luna-56, cpa-luna]
 model_pool_priorities:
   agentos-subordinate:
-    claude-pro: 200
     cpa-luna: 100
     cpa-luna-56: 100
 ```

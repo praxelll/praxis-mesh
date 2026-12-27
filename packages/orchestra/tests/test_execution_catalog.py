@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -14,6 +15,15 @@ from orchestra.app import create_app
 from orchestra.config import GatewayConfig
 from orchestra.execution_catalog import SCHEMA, execution_catalog
 from orchestra.external_sub import MODEL
+
+
+def test_native_example_reserves_opus_for_super():
+    path = Path(__file__).resolve().parents[1] / 'config/providers.native.example.yaml'
+    catalog = execution_catalog(GatewayConfig.load(path))
+    assert catalog['default_pool'] is None
+    opus, = catalog['targets']
+    assert opus['model'] == 'claude-opus-5-6'
+    assert opus['pool_memberships'] == ['agentos-superior']
 
 
 def catalog_config(tmp_path):
@@ -123,7 +133,7 @@ def test_selected_catalog_id_enters_exactly_one_executor_even_when_permission_de
     selected = next(row for row in execution_catalog(cfg)['targets'] if row['id'] == 'same-model-other-id')
     assert selected['available'] and selected['model'] == cfg.execution_targets['cpa'].model
     invoked = []
-    def deny(target, external, prompt, cwd, timeout, gateway_url):
+    def deny(target, external, prompt, cwd, timeout, gateway_url, worker):
         invoked.append((target.id, prompt, gateway_url))
         return {'status': 'error', 'target_id': target.id, 'error': {'code': 'permission_denied'}}, 1, ''
     monkeypatch.setattr('orchestra.sub_executor.run_target', deny)

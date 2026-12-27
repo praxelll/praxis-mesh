@@ -42,18 +42,13 @@ orchestra targets --config /path/to/providers.yaml
     "reason": null,
     "execution_method": "headless_cli",
     "super_supported": true,
-    "pool_memberships": ["agentos-subordinate"],
+    "pool_memberships": ["agentos-superior"],
     "authentication_verified": false,
     "generation_verified": false,
     "served_model": null,
     "selected_account": null
   }],
-  "default_pool": {
-    "id": "agentos-subordinate",
-    "selection": null,
-    "targets": ["claude-personal"],
-    "available": true
-  },
+  "default_pool": null,
   "channels": []
 }
 ```
@@ -74,8 +69,9 @@ orchestra targets --config /path/to/providers.yaml
 平台应读取**该已部署插件自有服务**的 URL；目录服务与 CLI 的 `--config/--gateway-url` 必须绑定同一实例。只投影固定公开字段，限制 HTTP 时间/大小，拒绝重定向；旧服务 404、未知 schema、超时或缺字段应明确报错，不转而读取候选、凭据或生产配置。可以要求用户明确选择 `task_supported && available` 的单个目标；是否在 UI 暴露默认池由平台决定。
 
 ```bash
+# 以下两例要求另行配置 Sub 池；上面的 Opus 5.6 仅用于 Super。
 # 显式单目标；不按原始模型名查找，不跨目标重放。
-orchestra sub --config /path/to/providers.yaml --model claude-personal \
+orchestra sub --config /path/to/providers.yaml --sub-only --model cpa-luna-56 \
   --cwd /path/to/project --gateway-url http://127.0.0.1:8013
 # 不传 --model：保留完整 canonical 池的既有启动前选择。
 orchestra sub --config /path/to/providers.yaml \
