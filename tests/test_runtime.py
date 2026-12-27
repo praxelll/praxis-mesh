@@ -278,3 +278,39 @@ sys.stdout.write('{"type":"result"}')
         runtime.wait(run_request.run_id)
     assert any(event.kind == "runtime.protocol_warning" for event in events)
     assert sum(event.kind == "agent.turn_ended" for event in events) == 1
+
+
+def test_truncated_emoji_in_native_output_does_not_kill_the_run(tmp_path, run_request):
+    runtime = fixture_runtime(tmp_path, r'''
+import time
+print('{"type":"note","text":"cut \\ud83d","\\udc00key":1,"whole":"\\ud83d\\ude00 \\u4e2d"}', flush=True)
+time.sleep(0.3)
+print('{"type":"result","subtype":"success","is_error":false}', flush=True)
+''')
+    with runtime:
+        runtime.start(run_request)
+        events = list(runtime.events(run_request.run_id))
+        result = runtime.wait(run_request.run_id, 5)
+    assert result.error is None and result.process_exit_code == 0
+    native = [event.payload for event in events if event.kind == "runtime.native_event"]
+    assert native[0] == {"type": "note", "text": "cut \ufffd", "\ufffdkey": 1, "whole": "\U0001f600 \u4e2d"}
+    assert native[1]["type"] == "result"
+    assert b"cut \\ud83d" in Path(result.stdout_path).read_bytes()
+
+
+@pytest.mark.parametrize("depth", [900, 200_000])
+def test_deeply_nested_native_output_is_a_warning_not_a_failed_run(tmp_path, run_request, depth):
+    runtime = fixture_runtime(tmp_path, f'''
+import time
+print('{{"type":"note","value":' + "[" * {depth} + "]" * {depth} + "}}", flush=True)
+time.sleep(0.3)
+print('{{"type":"result","subtype":"success","is_error":false}}', flush=True)
+''')
+    with runtime:
+        runtime.start(run_request)
+        events = list(runtime.events(run_request.run_id))
+        result = runtime.wait(run_request.run_id, 5)
+    assert result.error is None and result.process_exit_code == 0
+    warnings = [event.payload["reason"] for event in events if event.kind == "runtime.protocol_warning"]
+    assert len(warnings) == 1 and "nested too deeply" in warnings[0]
+    assert [event.payload["type"] for event in events if event.kind == "runtime.native_event"] == ["result"]

@@ -17,6 +17,27 @@ import time
 from typing import Iterator
 
 MAX_RECORD_BYTES = 1024 * 1024
+# Bounds recursive event copying/serialization well below the interpreter stack limit.
+MAX_RECORD_DEPTH = 200
+
+
+def _decode_record(line: bytes):
+    """Decode one native JSON line into data that UTF-8 logs and SQLite can always store.
+
+    JSON permits escaped lone surrogates (for example an emoji truncated by a JavaScript CLI), which
+    Python cannot encode as UTF-8. Replace only those with U+FFFD; stdout.jsonl keeps the original bytes.
+    """
+    record = json.loads(line)
+    pending = [(record, 1)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_RECORD_DEPTH:
+                raise RecursionError("Native JSON nesting exceeds the supported depth")
+            pending.extend((item, depth + 1) for item in (value.values() if isinstance(value, dict) else value))
+    text = json.dumps(record, ensure_ascii=False)
+    clean = re.sub("[\ud800-\udfff]", "\ufffd", text)
+    return record if clean == text else json.loads(clean)
 
 
 @dataclass(frozen=True)
@@ -351,7 +372,12 @@ class ProcessRuntime:
                     if not line.strip():
                         return
                     try:
-                        record = json.loads(line)
+                        record = _decode_record(line)
+                    except RecursionError:
+                        self._emit(events, RuntimeEvent("runtime.protocol_warning", {
+                            "reason": "Native JSON event is nested too deeply; original bytes retained in stdout.jsonl",
+                        }))
+                        return
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         self._emit(events, RuntimeEvent("runtime.protocol_warning", {
                             "reason": "Native output is not valid JSON; original bytes retained in stdout.jsonl",
