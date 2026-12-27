@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 import json
 import math
 import time
@@ -145,7 +146,8 @@ def _section(base, path, transform, empty):
         error = f"Gateway read failed: HTTP {exc.code}"
     except (URLError, TimeoutError, OSError):
         error = "Cannot connect to local gateway or read timed out; inspect service/startup arguments"
-    except (ValueError, TypeError, KeyError):
+    except (HTTPException, ValueError, TypeError, KeyError):
+        # urllib does not wrap malformed or truncated HTTP responses in URLError.
         error = "Gateway response schema is incompatible or oversized; inspect the gateway version"
     return {"status": "error", "error": error} | empty
 

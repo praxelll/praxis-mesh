@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import time
+from http.client import HTTPException
 from importlib import metadata
 from pathlib import Path
 from urllib.error import URLError
@@ -151,7 +152,7 @@ def _health(url, token_file):
             value = json.load(response)
         return {"status": value.get("status", "unknown"), "version": value.get("version"),
                 "database": value.get("database"), "workbench_bundled": value.get("workbench_bundled")}
-    except (OSError, URLError, ValueError) as exc:
+    except (OSError, URLError, HTTPException, ValueError) as exc:
         return {"status": "unreachable", "error": str(getattr(exc, "reason", exc))}
 
 
