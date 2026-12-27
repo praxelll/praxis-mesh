@@ -1,5 +1,6 @@
 """Workbench → fixed local candidate API, without production configuration/models."""
 import json
+import socketserver
 import threading
 from contextlib import contextmanager
 from copy import deepcopy
@@ -148,3 +149,37 @@ def test_real_platform_auth_and_same_origin_guard_candidate_edit(tmp_path):
             assert response.status_code == 200
             assert response.json()['published'] is False
             assert all('Authorization' not in call[2] and 'Cookie' not in call[2] for call in calls)
+
+
+@contextmanager
+def raw_upstream(reply):
+    """Answer every connection with fixed bytes, like a port owned by a non-HTTP service."""
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(reply)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+
+
+MALFORMED = [b"SSH-2.0-OpenSSH_9.6\r\n",
+             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{"]
+
+
+
+@pytest.mark.parametrize("reply", MALFORMED)
+def test_malformed_http_is_a_gateway_error_for_reads_and_saves(reply, monkeypatch):
+    with raw_upstream(reply) as url:
+        with pytest.raises(management.GatewayManagementError) as failure:
+            management.describe(url)
+        assert failure.value.status == 502
+        # Only the save response is malformed here; the preceding read is valid.
+        monkeypatch.setattr(management, "_get", lambda *args: configuration())
+        with pytest.raises(management.GatewayManagementError) as failure:
+            management.replace_pool(url, pool="sub", targets=["api"], revision=REVISION)
+        assert failure.value.status == 502

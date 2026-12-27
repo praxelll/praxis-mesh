@@ -61,17 +61,24 @@ def _version(name):
 
 def relative_targets(path, specifier, available):
     """Return source-evidenced relative dependency candidates, not claimed runtime resolution."""
-    if not specifier.startswith(("./", "../")) or "\\" in specifier or "\x00" in specifier:
+    if (specifier not in {".", ".."} and not specifier.startswith(("./", "../"))
+            or "\\" in specifier or "\x00" in specifier):
         return []
     base = posixpath.normpath(posixpath.join(posixpath.dirname(path), specifier))
     if base.startswith(("../", "/")) or base == "..":
         return []
-    candidates = {base}
     suffix = PurePosixPath(base).suffix
     extensions = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-    if not suffix:
+    index = "index" if base == "." else base + "/index"
+    if specifier.rsplit("/", 1)[-1] in {"", ".", ".."}:
+        # These forms name a directory, so only its index file can match.
+        candidates = {index + extension for extension in extensions}
+        return sorted(candidate for candidate in candidates if candidate in available and candidate != path)
+    candidates = {base}
+    if suffix not in extensions:
+        # A dotted name such as ./user.service is usually an extensionless import, not a file type.
         candidates.update(base + extension for extension in extensions)
-        candidates.update(base + "/index" + extension for extension in extensions)
+        candidates.update(index + extension for extension in extensions)
     elif suffix in {".js", ".jsx", ".mjs", ".cjs"}:
         alternates = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
         candidates.update(base[:-len(suffix)] + extension for extension in alternates[suffix])

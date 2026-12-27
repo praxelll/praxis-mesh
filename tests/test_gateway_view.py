@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
+import socketserver
 import threading
 from urllib.parse import urlunsplit
 
@@ -153,3 +154,33 @@ def test_recent_projection_keeps_latest_attempts_not_oldest(monkeypatch):
     monkeypatch.setattr(gateway_view, "_get", lambda _base, path: data[path])
     result = gateway_view.snapshot("http://127.0.0.1:8000")
     assert [row["ts"] for row in result["health"]["recent"]] == list(range(240, 250))
+
+
+@contextmanager
+def raw_upstream(reply):
+    """Answer every connection with fixed bytes, like a port owned by a non-HTTP service."""
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(reply)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+
+
+MALFORMED = [b"SSH-2.0-OpenSSH_9.6\r\n",
+             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{"]
+
+
+
+@pytest.mark.parametrize("reply", MALFORMED)
+def test_malformed_http_is_reported_instead_of_raised(reply):
+    with raw_upstream(reply) as url:
+        result = gateway_view.snapshot(url)
+    assert result["status"] == "unreachable"
+    assert all(result[name]["status"] == "error" and "incompatible" in result[name]["error"]
+               for name in ("health", "models", "quota"))

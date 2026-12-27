@@ -1,6 +1,7 @@
 """Reuse the gateway’s sole candidate-configuration producer; no live writes or arbitrary proxy paths."""
 from __future__ import annotations
 
+from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError, URLError
@@ -110,7 +111,7 @@ def describe(url: str | None) -> dict:
         return _project(_get(base, '/admin/model-config'), base)
     except GatewayManagementError:
         raise
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
+    except (HTTPError, URLError, TimeoutError, OSError, HTTPException, ValueError, TypeError) as exc:
         _translate(exc)
 
 
@@ -162,5 +163,5 @@ def replace_pool(url: str | None, *, pool: str, targets: list[str], revision: st
                                      'notice': 'Model-pool candidates saved; runtime configuration is unchanged.'}
     except GatewayManagementError:
         raise
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
+    except (HTTPError, URLError, TimeoutError, OSError, HTTPException, ValueError, TypeError) as exc:
         _translate(exc)

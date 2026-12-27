@@ -61,12 +61,14 @@ def _metadata(text, fallback):
             if not match:
                 continue
             key, value = match.groups()
-            if value in (">", "|", ">-", "|-"):
+            if re.fullmatch(r"[>|](?:[+-]?[1-9]?|[1-9][+-])(?:\s+#.*)?", value):
                 block = []
                 for following in lines[index + 1:]:
-                    if not following.startswith((" ", "\t")):
+                    # Blank lines separate paragraphs; only unindented text ends the block.
+                    if following.strip() and not following.startswith((" ", "\t")):
                         break
-                    block.append(following.strip())
+                    if following.strip():
+                        block.append(following.strip())
                 value = " ".join(block)
             elif len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]

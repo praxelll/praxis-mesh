@@ -188,3 +188,19 @@ def test_real_serve_doctor_and_print_url_then_sigterm(tmp_path, monkeypatch):
         _, errors = server.communicate(timeout=20)
     # uvicorn 先优雅关闭再按 SIGTERM 退出（shell 中为 143）；systemd 视 SIGTERM 为正常停止.
     assert server.returncode in {0, -15} and "Finished server process" in errors
+
+
+def test_health_reports_a_port_that_does_not_speak_http(tmp_path):
+    import threading
+    token_file = tmp_path / "api-token"
+    token_file.write_text("x" * 40)
+    token_file.chmod(0o600)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def answer():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+        threading.Thread(target=answer, daemon=True).start()
+        result = deployment._health(f"http://127.0.0.1:{listener.getsockname()[1]}", token_file)
+    assert result["status"] == "unreachable" and "SSH-2.0" in result["error"]
