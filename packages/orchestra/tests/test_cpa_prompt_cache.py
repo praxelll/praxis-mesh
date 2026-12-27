@@ -17,7 +17,8 @@ AGENT = "X-Claude-Code-Agent-Id"
 ROOT = "f4b5a260-92d8-4ad2-9c69-cac26c3d37b7"
 
 
-def _send(tmp_path, monkeypatch, cases, *, provider="codex", headers=None, chat=False, chat_out=False):
+def _send(tmp_path, monkeypatch, cases, *, provider="codex", headers=None, chat=False, chat_out=False,
+          user_id=json.dumps({"session_id": ROOT})):
     config(tmp_path, monkeypatch, managed=provider is not None)
     path = tmp_path / "config.yaml"
     raw = yaml.safe_load(path.read_text())
@@ -52,8 +53,8 @@ def _send(tmp_path, monkeypatch, cases, *, provider="codex", headers=None, chat=
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw.test") as client:
                 for incoming, stream in cases:
                     data = {**body(), "stream": stream}
-                    if not chat:
-                        data["metadata"] = {"user_id": json.dumps({"session_id": ROOT})}
+                    if not chat and user_id is not None:
+                        data["metadata"] = {"user_id": user_id}
                     result = await client.post("/v1/chat/completions" if chat else "/v1/messages",
                                                headers=incoming, json=data)
                     assert result.status_code == 200, result.text
@@ -116,3 +117,18 @@ def test_reject_unsafe_or_oversized_ids(tmp_path, monkeypatch):
                                          ({SESSION: "x" * 129, AGENT: "a" * 129}, False)])
     for req in sent:
         assert SESSION not in req.headers and AGENT not in req.headers
+
+
+@pytest.mark.parametrize("user_id", ["pi-01a2b327-7939-7124-aa2e-c69ccb664106", None])
+def test_unparseable_client_identity_gets_gateway_session(tmp_path, monkeypatch, user_id):
+    """Pi 等非 Claude Code 客户端：CPA 解析不出会话时，用网关会话 id 补专用头，多轮保持同一键。"""
+    sent = _send(tmp_path, monkeypatch, [({}, False), ({}, True)], user_id=user_id)
+    keys = [req.headers.get(SESSION) for req in sent]
+    assert keys[0] and keys[0] == keys[1]
+    assert keys[0].startswith("uid-" if user_id else "sess-")
+    assert AGENT not in sent[0].headers
+
+
+def test_cpa_parseable_suffix_is_left_to_cpa(tmp_path, monkeypatch):
+    req, = _send(tmp_path, monkeypatch, [({}, False)], user_id=f"user_x_account__session_{ROOT}")
+    assert SESSION not in req.headers

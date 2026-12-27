@@ -867,7 +867,8 @@ class Gateway:
             query=query,
             request_id=request_id,
             request_context=context,
-            claude_cache_headers=core_sessions.claude_cache_headers(headers) if protocol == "anthropic" else (),
+            claude_cache_headers=(core_sessions.claude_cache_headers(headers, body, session_id)
+                                  if protocol == "anthropic" else ()),
         )
 
         attempts: list[str] = []

@@ -25,13 +25,46 @@ SESSION_HEADERS: tuple[str, ...] = (
 )
 
 
-def claude_cache_headers(headers: dict[str, str]) -> tuple[tuple[str, str], ...]:
-    """从已小写的入站头提取缓存身份；缺失时让 CPA 继续解析 metadata。"""
-    return tuple(
+_CACHE_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_CPA_USER_SUFFIX = re.compile(r"_session_([a-f0-9-]+)$")
+
+
+def _cpa_parses_user_id(body: dict | None) -> bool:
+    """镜像 CPA v8.1.27 extractClaudeCodeSessionIDFromPayload：能解析就不覆盖。"""
+    import json
+
+    meta = (body or {}).get("metadata")
+    user = meta.get("user_id") if isinstance(meta, dict) else None
+    if not isinstance(user, str) or not user.strip():
+        return False
+    if _CPA_USER_SUFFIX.search(user.strip()):
+        return True
+    try:
+        parsed = json.loads(user)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and bool(str(parsed.get("session_id") or "").strip())
+
+
+def claude_cache_headers(headers: dict[str, str], body: dict | None = None,
+                         session_id: str | None = None) -> tuple[tuple[str, str], ...]:
+    """从已小写的入站头提取缓存身份。
+
+    CPA 只从专用头或 Claude Code 格式的 metadata.user_id 生成 prompt_cache_key；
+    其他客户端（如 Pi 的 `pi-<uuid>`）两者都没有时，上游每轮全价重算输入。
+    此时用网关已派生的同一会话 id 补专用头；CPA 能自行解析时保持原样。
+    """
+    found = tuple(
         (name, value)
         for name in ("x-claude-code-session-id", "x-claude-code-agent-id")
-        if (value := headers.get(name)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value)
+        if (value := headers.get(name)) and _CACHE_ID.fullmatch(value)
     )
+    if session_id and not any(name == "x-claude-code-session-id" for name, _ in found) \
+            and not _cpa_parses_user_id(body):
+        value = session_id if _CACHE_ID.fullmatch(session_id) else \
+            "sess-" + hashlib.sha1(session_id.encode("utf-8")).hexdigest()[:16]
+        found = (("x-claude-code-session-id", value), *found)
+    return found
 
 
 def _digest(prefix: object) -> str:
