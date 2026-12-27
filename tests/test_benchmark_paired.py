@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from benchmarks.paired import compare
@@ -10,6 +12,9 @@ def _receipt(
     attempt=1,
     goal_verified=True,
     input_tokens=10,
+    cache_read_tokens=0,
+    cache_write_tokens=0,
+    output_tokens=0,
     cost_usd=None,
 ):
     return {
@@ -25,12 +30,50 @@ def _receipt(
             if input_tokens is None
             else [{
                 "input": input_tokens,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "output": 0,
+                "cacheRead": cache_read_tokens,
+                "cacheWrite": cache_write_tokens,
+                "output": output_tokens,
             }]
         ),
     }
+
+
+def test_compare_applies_cache_read_fraction_to_both_costs():
+    records = [
+        _receipt("baseline", "task-1", input_tokens=10),
+        _receipt("candidate", "task-1", input_tokens=0, cache_read_tokens=10),
+    ]
+
+    assert compare(records, "baseline", "candidate")["savings_fraction"] == 0.9
+    assert compare(
+        records, "baseline", "candidate", cache_read_fraction=0.8
+    )["savings_fraction"] == 0
+
+
+def test_compare_cache_adjusted_cost_includes_failed_retries_and_all_token_types():
+    records = [
+        _receipt(
+            "baseline", "task-1", goal_verified=False,
+            input_tokens=4, cache_read_tokens=1,
+            cache_write_tokens=1, output_tokens=1,
+        ),
+        _receipt(
+            "baseline", "task-1", attempt=2,
+            input_tokens=5, cache_write_tokens=1, output_tokens=1,
+        ),
+        _receipt(
+            "candidate", "task-1", goal_verified=False,
+            input_tokens=2, cache_read_tokens=1,
+        ),
+        _receipt(
+            "candidate", "task-1", attempt=2,
+            input_tokens=2, cache_write_tokens=1, output_tokens=1,
+        ),
+    ]
+
+    assert compare(
+        records, "baseline", "candidate", cache_read_fraction=0.5
+    )["savings_fraction"] == 0.5
 
 
 def test_compare_uses_retries_and_ignores_unrelated_variants():
@@ -80,7 +123,56 @@ def test_compare_returns_none_when_token_cost_is_unknown_or_baseline_is_zero():
     ]
 
     assert compare(unknown, "baseline", "candidate")["savings_fraction"] is None
+    assert compare(
+        unknown, "baseline", "candidate", cache_read_fraction=0.8
+    )["savings_fraction"] is None
     assert compare(zero, "baseline", "candidate")["savings_fraction"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid_fraction",
+    [True, False, math.nan, math.inf, -math.inf, -0.1, 1.1, 10**400, "0.8"],
+)
+def test_compare_rejects_invalid_cache_read_fraction(invalid_fraction):
+    records = [_receipt("baseline", "task-1"), _receipt("candidate", "task-1")]
+
+    with pytest.raises(ValueError):
+        compare(records, "baseline", "candidate", cache_read_fraction=invalid_fraction)
+
+
+def test_compare_cache_adjusted_cost_uses_real_receipt_totals():
+    records = [
+        _receipt("baseline", "task-1", input_tokens=10, output_tokens=1),
+        _receipt("candidate", "task-1", input_tokens=0, cache_read_tokens=10),
+    ]
+
+    assert compare(
+        records, "baseline", "candidate", cache_read_fraction=0.5
+    )["savings_fraction"] == pytest.approx(5 / 10.5)
+    assert compare(
+        records, "baseline", "candidate", cache_read_fraction=1
+    )["savings_fraction"] == pytest.approx(5 / 6)
+
+
+def test_compare_cache_sensitivity_includes_unbalanced_retry_writes():
+    records = [
+        _receipt(
+            "baseline", "task-1", goal_verified=False,
+            input_tokens=10, cache_write_tokens=2, output_tokens=3,
+        ),
+        _receipt(
+            "baseline", "task-1", attempt=2,
+            input_tokens=20, cache_write_tokens=4, output_tokens=6,
+        ),
+        _receipt(
+            "candidate", "task-1",
+            input_tokens=15, cache_write_tokens=1, output_tokens=2,
+        ),
+    ]
+
+    assert compare(
+        records, "baseline", "candidate", cache_read_fraction=0.5
+    )["savings_fraction"] == pytest.approx(49.5 / 69)
 
 
 def test_compare_allows_unknown_usd_cost_when_token_cost_is_known():

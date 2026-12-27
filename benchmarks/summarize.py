@@ -45,6 +45,22 @@ def validate(record: dict) -> dict:
 _TOKEN_WEIGHTS = {"input": 20, "cacheRead": 2, "cacheWrite": 25, "output": 100}
 
 
+def _cache_adjusted_token_cost(
+    token_totals: dict, cache_read_fraction: int | float
+) -> float:
+    """Estimate weighted token cost for a cache-read sensitivity fraction."""
+    read_input_weight = (
+        (1 - cache_read_fraction) * _TOKEN_WEIGHTS["input"]
+        + cache_read_fraction * _TOKEN_WEIGHTS["cacheRead"]
+    )
+    weighted_units = (
+        (token_totals["input"] + token_totals["cacheRead"]) * read_input_weight
+        + _TOKEN_WEIGHTS["cacheWrite"] * token_totals["cacheWrite"]
+        + _TOKEN_WEIGHTS["output"] * token_totals["output"]
+    )
+    return weighted_units / 20
+
+
 def _token_totals(attempts):
     """按 variant 汇总总量、首轮量和 Super/Sub 权重；缺失数据不当作零。"""
     totals = {key: 0 for key in _TOKEN_WEIGHTS}
@@ -53,6 +69,8 @@ def _token_totals(attempts):
     first_incomplete = False
     split_incomplete = False
     super_weighted_units = 0
+    sub_first_weighted_units = 0
+    sub_first_incomplete = False
     for record in attempts:
         parts = record.get("token_usage")
         split = record.get("split")
@@ -82,6 +100,7 @@ def _token_totals(attempts):
                 raise ValueError("token_usage.first_turn_usage 必须是对象或 null")
             part_weighted_units = 0
             part_complete = True
+            part_first_weighted_units = 0
             for key in _TOKEN_WEIGHTS:
                 total = part.get(key)
                 first_value = first.get(key)
@@ -96,6 +115,8 @@ def _token_totals(attempts):
 
                 if first_value is None:
                     first_incomplete = True
+                    if split is not None and index >= split:
+                        sub_first_incomplete = True
                 elif type(first_value) is not int or first_value < 0:
                     raise ValueError(
                         f"token_usage.first_turn_usage.{key} 必须是非负整数或 null"
@@ -106,13 +127,16 @@ def _token_totals(attempts):
                             "token_usage.first_turn_usage 不能超过同一调用的 token_usage"
                         )
                     first_totals[key] += first_value
+                    part_first_weighted_units += _TOKEN_WEIGHTS[key] * first_value
 
             if split is not None and part_complete:
                 if index < split:
                     super_weighted_units += part_weighted_units
+                else:
+                    sub_first_weighted_units += part_first_weighted_units
 
     if incomplete:
-        return None, None, None, None
+        return None, None, None, None, None
     if first_incomplete:
         first_result = later_result = None
     else:
@@ -122,7 +146,12 @@ def _token_totals(attempts):
             for key in _TOKEN_WEIGHTS
         }
     super_result = None if split_incomplete else super_weighted_units
-    return totals, first_result, later_result, super_result
+    sub_first_result = (
+        None
+        if split_incomplete or sub_first_incomplete
+        else sub_first_weighted_units
+    )
+    return totals, first_result, later_result, super_result, sub_first_result
 
 
 def summarize(records: list[dict]) -> dict:
@@ -155,7 +184,13 @@ def summarize(records: list[dict]) -> dict:
         costs_known = all(row.get("cost_usd") is not None for row in attempts)
         interventions_known = all(row.get("human_interventions") is not None for row in attempts)
         cost = sum(row["cost_usd"] for row in attempts) if costs_known else None
-        token_totals, first_turn_token_totals, later_turn_token_totals, super_weighted_units = _token_totals(attempts)
+        (
+            token_totals,
+            first_turn_token_totals,
+            later_turn_token_totals,
+            super_weighted_units,
+            sub_first_weighted_units,
+        ) = _token_totals(attempts)
         weighted_units = None if token_totals is None else sum(
             _TOKEN_WEIGHTS[key] * token_totals[key] for key in _TOKEN_WEIGHTS
         )
@@ -165,6 +200,16 @@ def summarize(records: list[dict]) -> dict:
             None
             if super_weighted_units is None
             else (weighted_units - super_weighted_units) / 20
+        )
+        sub_first_weighted_tokens = (
+            None
+            if sub_first_weighted_units is None
+            else sub_first_weighted_units / 20
+        )
+        sub_later_weighted_tokens = (
+            None
+            if sub_first_weighted_units is None or super_weighted_units is None
+            else (weighted_units - super_weighted_units - sub_first_weighted_units) / 20
         )
         elapsed = sum(row["elapsed_seconds"] for row in attempts)
         results[variant] = {
@@ -177,6 +222,8 @@ def summarize(records: list[dict]) -> dict:
             "weighted_tokens": weighted,
             "super_weighted_tokens": super_weighted_tokens,
             "sub_weighted_tokens": sub_weighted_tokens,
+            "sub_first_turn_weighted_tokens": sub_first_weighted_tokens,
+            "sub_later_turn_weighted_tokens": sub_later_weighted_tokens,
             "weighted_tokens_per_successful_task": (
                 weighted / succeeded if weighted is not None and succeeded and not unknown else None
             ),

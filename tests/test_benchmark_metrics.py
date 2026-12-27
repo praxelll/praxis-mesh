@@ -279,3 +279,41 @@ def test_invalid_scientific_values_rejected(kwargs):
 def test_duplicate_receipt_is_not_double_counted():
     with pytest.raises(ValueError, match="重复收据"):
         result([receipt(), receipt()])
+
+
+def test_sub_first_and_later_weighted_tokens_include_failed_retry_and_ignore_super_first_turn():
+    super_total = {"input": 1, "cacheRead": 2, "cacheWrite": 3, "output": 4}
+    sub_total = {"input": 10, "cacheRead": 20, "cacheWrite": 3, "output": 4}
+    sub_first = {"input": 2, "cacheRead": 10, "cacheWrite": 1, "output": 1}
+    value = result([
+        receipt(1, False, token_usage=[super_total, dict(sub_total, first_turn_usage=sub_first)], split=1),
+        receipt(2, True, token_usage=[super_total, dict(sub_total, first_turn_usage=sub_first)], split=1),
+    ])
+    assert value["first_turn_token_totals"] is None
+    assert value["sub_first_turn_weighted_tokens"] == 18.5
+    assert value["sub_later_turn_weighted_tokens"] == 53
+
+
+def test_sub_weighted_turns_are_unknown_when_sub_first_turn_is_missing():
+    total = {"input": 10, "cacheRead": 20, "cacheWrite": 3, "output": 4}
+    value = result([receipt(token_usage=[total, total], split=1)])
+    assert value["sub_first_turn_weighted_tokens"] is None
+    assert value["sub_later_turn_weighted_tokens"] is None
+
+
+def test_sub_weighted_turns_are_zero_when_split_has_no_sub_calls():
+    total = {"input": 10, "cacheRead": 20, "cacheWrite": 3, "output": 4}
+    value = result([receipt(token_usage=[total], split=1)])
+    assert value["sub_first_turn_weighted_tokens"] == 0
+    assert value["sub_later_turn_weighted_tokens"] == 0
+
+
+def test_sub_weighted_turns_are_unknown_when_total_or_split_is_incomplete():
+    total = {"input": 10, "cacheRead": 20, "cacheWrite": 3, "output": 4}
+    values = [
+        result([receipt(token_usage=None, split=0)]),
+        result([receipt(token_usage=[total])]),
+    ]
+    for value in values:
+        assert value["sub_first_turn_weighted_tokens"] is None
+        assert value["sub_later_turn_weighted_tokens"] is None

@@ -1,16 +1,25 @@
 """Compare two benchmark variants using the repository receipt summarizer."""
 from __future__ import annotations
 
-from .summarize import summarize
+from .summarize import _cache_adjusted_token_cost, summarize
 
 
-def compare(records: list[dict], baseline: str, candidate: str) -> dict:
-    """Compare matching tasks for *baseline* and *candidate* variants.
+def compare(
+    records: list[dict], baseline: str, candidate: str, *,
+    cache_read_fraction: int | float | None = None,
+) -> dict:
+    """Compare variants and optionally estimate cache-read sensitivity.
 
     Records for other variants are intentionally ignored.  Validation,
     duplicate detection, retry aggregation, and token completeness are
-    delegated to :func:`summarize` for the two selected variants.
+    delegated to :func:`summarize` for the two selected variants.  A supplied
+    cache-read fraction is a sensitivity estimate, not a measured cost.
     """
+    if cache_read_fraction is not None and (
+        type(cache_read_fraction) not in (int, float)
+        or not 0 <= cache_read_fraction <= 1
+    ):
+        raise ValueError("cache_read_fraction 必须是 0 到 1 之间的 int 或 float")
     if not isinstance(records, list):
         raise ValueError("records 必须是 list")
     if not isinstance(baseline, str) or not isinstance(candidate, str):
@@ -39,18 +48,17 @@ def compare(records: list[dict], baseline: str, candidate: str) -> dict:
     if baseline_tasks != candidate_tasks:
         raise ValueError("baseline 和 candidate 的 task_id 集合必须一致")
 
-    baseline_weighted = baseline_summary["weighted_tokens"]
-    candidate_weighted = candidate_summary["weighted_tokens"]
+    baseline_cost = _token_cost(baseline_summary, cache_read_fraction)
+    candidate_cost = _token_cost(candidate_summary, cache_read_fraction)
     savings_fraction = None
     if (
         baseline_summary["successful_tasks"] == len(baseline_tasks)
         and candidate_summary["successful_tasks"] == len(candidate_tasks)
-        and baseline_weighted is not None
-        and candidate_weighted is not None
-        and baseline_weighted > 0
+        and baseline_cost is not None
+        and candidate_cost is not None
+        and baseline_cost > 0
     ):
-        savings_fraction = 1 - candidate_weighted / baseline_weighted
-
+        savings_fraction = 1 - candidate_cost / baseline_cost
     return {
         "tasks": len(baseline_tasks),
         "baseline_successes": baseline_summary["successful_tasks"],
@@ -61,3 +69,12 @@ def compare(records: list[dict], baseline: str, candidate: str) -> dict:
 
 def _task_ids(records: list[dict], variant: str) -> set[str]:
     return {record["task_id"] for record in records if record["variant"] == variant}
+
+
+def _token_cost(summary: dict, cache_read_fraction) -> float | None:
+    if cache_read_fraction is None:
+        return summary["weighted_tokens"]
+    totals = summary["token_totals"]
+    if totals is None:
+        return None
+    return _cache_adjusted_token_cost(totals, cache_read_fraction)

@@ -224,6 +224,7 @@ token_usage = [None if receipt.get("usage") is None else {
 
 ```python
 from benchmarks.paired import compare
+from benchmarks.summarize import summarize
 
 usage = lambda value: {
     "input": value, "cacheRead": 200, "cacheWrite": 20, "output": 10
@@ -240,10 +241,18 @@ records = [
      "process_exit_code": 0, "split": 1,
      "token_usage": [usage(80), usage(80)]},
 ]
-print(compare(records, "baseline", "candidate"))
-# {'tasks': 1, 'baseline_successes': 1, 'candidate_successes': 1,
-#  'savings_fraction': 0.10256410256410253}
+summary = summarize(records)
+print({variant: (value["sub_first_turn_weighted_tokens"],
+                 value["sub_later_turn_weighted_tokens"])
+       for variant, value in summary["variants"].items()})
+print("measured:", compare(records, "baseline", "candidate"))
+print("f=.8 sensitivity estimate:",
+      compare(records, "baseline", "candidate", cache_read_fraction=0.8))
+# measured: savings_fraction ≈ 0.102564
+# f=.8 sensitivity estimate: savings_fraction ≈ 0.035220
 ```
+
+`sub_first_turn_weighted_tokens` 与 `sub_later_turn_weighted_tokens` 需要总量和 `split` 完整且所有 Sub 首轮完整（不要求 Super 首轮）；无 Sub 且 `split` 与总量完整时为零，本例因缺少 Sub 首轮而均为 `None`。`cache_read_fraction=None` 默认实测；传入非 `bool` 且位于 `[0,1]` 的 `int`/`float` 时，按 `(input+cacheRead)*(1-.9*f)+1.25*cacheWrite+5*output` 同比例推算，不改变配对门槛。
 
 只有两组全部任务独立验收成功、两组完整用量已知且基线总加权量为正时，`savings_fraction` 才计算为 `1 - candidate_weighted / baseline_weighted`；否则为 `None`。该工具不判断 `task_id` 是否真正等质：必须固定独立验收、任务边界和测试覆盖，并区分自测通过与验收遗漏。
 
