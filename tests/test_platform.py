@@ -207,3 +207,22 @@ def test_map_incremental_same_store(sample):
         second = platform.scan(workspace.id)
         assert "module.py" in second["incremental"]["changed"]
         assert platform.project_map(workspace.id) == second
+
+
+@pytest.mark.parametrize("kind", ["temporary", "persistent"])
+def test_maintenance_never_moves_an_archived_workspace_back_to_idle(sample, kind):
+    from praxismesh.core.store import Store
+    from praxismesh.workspaces import WorkspaceManager
+    project, home = sample
+    with Store(home) as store:
+        manager = WorkspaceManager(store)
+        workspace = manager.attach(project, kind=kind)
+        touched = manager.set_status(workspace.id, "archived").touched_at
+        for days in (0.5, 2, 6, 8):
+            assert manager.maintain(now=touched + days * 86400) == []
+            assert manager.get(workspace.id).status == "archived"
+        # Ordinary aging still advances active workspaces through idle to archived.
+        touched = manager.set_status(workspace.id, "active").touched_at
+        for days, status in ((2, "idle"), (8, "archived")):
+            manager.maintain(now=touched + days * 86400)
+            assert manager.get(workspace.id).status == status

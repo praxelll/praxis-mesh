@@ -170,7 +170,8 @@ class WorkspaceManager:
                 if self._busy(db, workspace.id, maintenance_run_id) or workspace.status == "recycled":
                     continue
                 target = "archived" if age >= archive_after else "idle" if age >= idle_after else None
-                if target and workspace.status != target:
+                # Aging only moves forward: an explicitly archived workspace never falls back to idle.
+                if target and workspace.status != target and (workspace.status, target) != ("archived", "idle"):
                     if not dry_run:
                         # Maintenance does not refresh last-use time, which would prevent reaching reclamation thresholds.
                         db.execute("UPDATE workspaces SET status=? WHERE id=?", (target, workspace.id))
