@@ -122,3 +122,11 @@ def test_cli_discovery_does_not_create_database(tmp_path, capsys):
     value = json.loads(capsys.readouterr().out)
     assert value["client_loaded"] == "unverified" and value["recommendations"][0]["id"] == "find-skills"
     assert not state.exists()
+
+
+@pytest.mark.parametrize("style", [">", "|", ">-", "|-", ">+", "|+", "|2-", "> # folded"])
+def test_block_descriptions_keep_every_paragraph(tmp_path, style):
+    home = tmp_path / "home"
+    skill(home, ".claude", "multi", f"---\ndescription: {style}\n  First paragraph.\n\n  Second paragraph.\n\nname: multi\n---\nBody")
+    value = capabilities.discover(user_home=home)["skills"][0]
+    assert (value["name"], value["description"]) == ("multi", "First paragraph. Second paragraph.")
