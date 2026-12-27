@@ -116,3 +116,40 @@ def test_non_repository_is_unavailable_not_clean(project, tmp_path):
     assert result["tracked_changes"] is None and result["tracked_clean"] is None
     assert result["error"]["code"] == "not_repository"
     assert result["error"]["message"]
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\x0b", "\r", "\x1c", "\x85", "\u2028"])
+def test_diff_splits_only_on_lf_so_git_can_apply_the_patch(project, separator):
+    api, workspace, root = project
+    (root / "base.txt").write_bytes(f"one{separator}two\nthree\n".encode())
+    git(root, "add", "base.txt")
+    git(root, "commit", "--quiet", "--no-gpg-sign", "-m", "separator baseline")
+    (root / "base.txt").write_bytes(f"one{separator}two\nchanged\n".encode())
+    patch = api.git(workspace.id).diff("base.txt")["patch"]
+    assert "\\ No newline at end of file" not in patch
+    assert patch.split("\n")[2:] == ["@@ -1,2 +1,2 @@", f" one{separator}two", "-three", "+changed", ""]
+    (root / "change.patch").write_bytes(patch.encode())
+    git(root, "apply", "--check", "--cached", "change.patch")
+
+
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+def test_replaced_parent_directory_is_a_deletion_like_git_status(project, tmp_path, replacement):
+    api, workspace, root = project
+    (root / "folder").mkdir()
+    (root / "folder/item.txt").write_text("tracked\n")
+    git(root, "add", "folder/item.txt")
+    git(root, "commit", "--quiet", "--no-gpg-sign", "-m", "folder baseline")
+    (root / "folder/item.txt").unlink()
+    (root / "folder").rmdir()
+    if replacement == "file":
+        (root / "folder").write_text("now a file\n")
+    else:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "item.txt").write_text("outside data\n")
+        (root / "folder").symlink_to(outside)
+    service = api.git(workspace.id)
+    assert {"status": " D", "path": "folder/item.txt"} in service.status()["tracked_changes"]
+    result = service.diff("folder/item.txt")
+    assert result["status"] == "deleted" and "-tracked\n" in result["patch"]
+    assert "outside data" not in result["patch"]
