@@ -46,13 +46,110 @@ def test_missing_token_usage_is_not_zero(missing):
     value = result([receipt(token_usage=[zero])])
     assert value["token_totals"] == {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0}
     assert value["weighted_tokens_per_successful_task"] == 0
-    assert result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])["token_totals"] is None
-    assert result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])["weighted_tokens"] is None
+    value = result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])
+    assert value["token_totals"] is None
+    assert value["weighted_tokens"] is None
+    assert value["first_turn_token_totals"] is None
+    assert value["later_turn_token_totals"] is None
 
 
 def test_missing_usage_does_not_skip_later_invalid_usage():
     with pytest.raises(ValueError, match="token_usage"):
         result([receipt(token_usage=[{}]), receipt(2, token_usage=[{"input": False}])])
+
+
+def test_first_turn_token_totals_split_attempt_totals_without_double_counting():
+    first_attempt_total = {"input": 100, "cacheRead": 10, "cacheWrite": 2, "output": 5}
+    first_attempt_first = {"input": 40, "cacheRead": 4, "cacheWrite": 1, "output": 2}
+    second_attempt_total = {"input": 20, "cacheRead": 2, "cacheWrite": 1, "output": 3}
+    value = result([
+        receipt(1, False, token_usage=[
+            dict(first_attempt_total, first_turn_usage=first_attempt_first),
+            dict({"input": 50, "cacheRead": 5, "cacheWrite": 0, "output": 1},
+                 first_turn_usage={"input": 20, "cacheRead": 2, "cacheWrite": 0, "output": 1}),
+        ]),
+        receipt(2, True, token_usage=[dict(second_attempt_total,
+                                           first_turn_usage=second_attempt_total)]),
+    ])
+    assert value["token_totals"] == {"input": 170, "cacheRead": 17, "cacheWrite": 3, "output": 9}
+    assert value["first_turn_token_totals"] == {"input": 80, "cacheRead": 8, "cacheWrite": 2, "output": 6}
+    assert value["later_turn_token_totals"] == {"input": 90, "cacheRead": 9, "cacheWrite": 1, "output": 3}
+    assert value["weighted_tokens"] == pytest.approx(220.45)
+
+
+def test_single_round_first_turn_totals_leave_zero_later_turn_totals():
+    total = {"input": 100, "cacheRead": 10, "cacheWrite": 2, "output": 5}
+    value = result([receipt(token_usage=[dict(total, first_turn_usage=total)])])
+    assert value["token_totals"] == total
+    assert value["first_turn_token_totals"] == total
+    assert value["later_turn_token_totals"] == {key: 0 for key in total}
+
+
+@pytest.mark.parametrize(
+    "first_turn_usage",
+    [
+        None,
+        {},
+        {"input": 40},
+        {"input": 40, "cacheRead": None, "cacheWrite": 1, "output": 2},
+    ],
+)
+def test_first_turn_totals_unknown_keeps_complete_total_metrics(first_turn_usage):
+    total = {"input": 100, "cacheRead": 10, "cacheWrite": 2, "output": 5}
+    value = result([receipt(token_usage=[dict(total, first_turn_usage=first_turn_usage)])])
+    assert value["token_totals"] == total
+    assert value["weighted_tokens"] == pytest.approx(128.5)
+    assert value["first_turn_token_totals"] is None
+    assert value["later_turn_token_totals"] is None
+
+
+@pytest.mark.parametrize("bad_first_turn_usage", [
+    ["not-a-dict"],
+    {"input": False, "cacheRead": 1, "cacheWrite": 0, "output": 1},
+    {"input": 1.0, "cacheRead": 1, "cacheWrite": 0, "output": 1},
+    {"input": -1, "cacheRead": 1, "cacheWrite": 0, "output": 1},
+    {"input": 11, "cacheRead": 1, "cacheWrite": 0, "output": 1},
+])
+def test_invalid_first_turn_usage_rejected(bad_first_turn_usage):
+    total = {"input": 10, "cacheRead": 2, "cacheWrite": 1, "output": 3}
+    with pytest.raises(ValueError, match="token_usage"):
+        result([receipt(token_usage=[dict(total, first_turn_usage=bad_first_turn_usage)])])
+
+
+@pytest.mark.parametrize("key", ["input", "cacheRead", "cacheWrite", "output"])
+def test_first_turn_component_cannot_exceed_attempt_total(key):
+    total = {"input": 10, "cacheRead": 2, "cacheWrite": 1, "output": 3}
+    first_turn = dict(total)
+    first_turn[key] += 1
+    with pytest.raises(ValueError, match="token_usage"):
+        result([receipt(token_usage=[dict(total, first_turn_usage=first_turn)])])
+
+
+def test_unknown_first_turn_usage_does_not_skip_later_invalid_usage():
+    total = {"input": 10, "cacheRead": 2, "cacheWrite": 1, "output": 3}
+    with pytest.raises(ValueError, match="token_usage"):
+        result([
+            receipt(token_usage=[dict(total, first_turn_usage=None)]),
+            receipt(2, token_usage=[dict(total, first_turn_usage={"input": False, "cacheRead": 1,
+                                                                 "cacheWrite": 0, "output": 1})]),
+        ])
+
+
+def test_missing_total_usage_leaves_first_turn_totals_unknown():
+    value = result([receipt(token_usage=None)])
+    assert value["token_totals"] is None
+    assert value["weighted_tokens"] is None
+    assert value["first_turn_token_totals"] is None
+    assert value["later_turn_token_totals"] is None
+
+
+def test_missing_first_turn_usage_keeps_complete_total_metrics():
+    total = {"input": 100, "cacheRead": 10, "cacheWrite": 2, "output": 5}
+    value = result([receipt(token_usage=[total])])
+    assert value["token_totals"] == total
+    assert value["weighted_tokens"] == pytest.approx(128.5)
+    assert value["first_turn_token_totals"] is None
+    assert value["later_turn_token_totals"] is None
 
 
 def test_weighted_tokens_divide_once_after_variant_aggregation():

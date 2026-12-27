@@ -46,9 +46,11 @@ _TOKEN_WEIGHTS = {"input": 20, "cacheRead": 2, "cacheWrite": 25, "output": 100}
 
 
 def _token_totals(attempts):
-    """按 variant 汇总 token 分量；缺失数据不阻止后续收据校验。"""
+    """按 variant 汇总总量和首轮量，并计算续轮量；缺失首轮不影响总量。"""
     totals = {key: 0 for key in _TOKEN_WEIGHTS}
+    first_totals = {key: 0 for key in _TOKEN_WEIGHTS}
     incomplete = False
+    first_incomplete = False
     for record in attempts:
         parts = record.get("token_usage")
         if parts is None:
@@ -62,15 +64,43 @@ def _token_totals(attempts):
                 continue
             if not isinstance(part, dict):
                 raise ValueError("token_usage 每项必须是对象或 null")
+
+            first = part.get("first_turn_usage")
+            if first is None:
+                first = {}
+            elif not isinstance(first, dict):
+                raise ValueError("token_usage.first_turn_usage 必须是对象或 null")
             for key in _TOKEN_WEIGHTS:
-                value = part.get(key)
-                if value is None:
+                total = part.get(key)
+                first_value = first.get(key)
+                if total is None:
                     incomplete = True
-                elif type(value) is not int or value < 0:
+                elif type(total) is not int or total < 0:
                     raise ValueError(f"token_usage.{key} 必须是非负整数或 null")
                 else:
-                    totals[key] += value
-    return None if incomplete else totals
+                    totals[key] += total
+
+                if first_value is None:
+                    first_incomplete = True
+                elif type(first_value) is not int or first_value < 0:
+                    raise ValueError(
+                        f"token_usage.first_turn_usage.{key} 必须是非负整数或 null"
+                    )
+                else:
+                    if total is not None and first_value > total:
+                        raise ValueError(
+                            "token_usage.first_turn_usage 不能超过同一调用的 token_usage"
+                        )
+                    first_totals[key] += first_value
+
+    if incomplete:
+        return None, None, None
+    if first_incomplete:
+        return totals, None, None
+    return totals, first_totals, {
+        key: totals[key] - first_totals[key]
+        for key in _TOKEN_WEIGHTS
+    }
 
 
 def summarize(records: list[dict]) -> dict:
@@ -103,7 +133,7 @@ def summarize(records: list[dict]) -> dict:
         costs_known = all(row.get("cost_usd") is not None for row in attempts)
         interventions_known = all(row.get("human_interventions") is not None for row in attempts)
         cost = sum(row["cost_usd"] for row in attempts) if costs_known else None
-        token_totals = _token_totals(attempts)
+        token_totals, first_turn_token_totals, later_turn_token_totals = _token_totals(attempts)
         weighted = None if token_totals is None else (
             sum(_TOKEN_WEIGHTS[key] * token_totals[key] for key in _TOKEN_WEIGHTS) / 20
         )
@@ -113,6 +143,8 @@ def summarize(records: list[dict]) -> dict:
             "successful_tasks": succeeded, "unknown_tasks": unknown,
             "task_success_rate": succeeded / len(tasks) if not unknown else None,
             "token_totals": token_totals,
+            "first_turn_token_totals": first_turn_token_totals,
+            "later_turn_token_totals": later_turn_token_totals,
             "weighted_tokens": weighted,
             "weighted_tokens_per_successful_task": (
                 weighted / succeeded if weighted is not None and succeeded and not unknown else None

@@ -26,10 +26,11 @@ def _string(value: object) -> str:
     return value
 
 
-def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
+def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int, dict | None]:
     if not isinstance(messages, list) or not messages:
         raise ValueError("缺少消息列表")
     usage: dict = {}
+    first_turn_usage: dict | None = None
     turns = 0
     reported = Counter()
     for message in messages:
@@ -47,6 +48,10 @@ def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
         stats = message.get("usage", {})
         if not isinstance(stats, dict):
             raise TypeError("用量格式错误")
+        if turns == 1:
+            candidate = {key: stats.get(key) for key in ("input", "output", "cacheRead", "cacheWrite")}
+            if all(type(value) is int and value >= 0 for value in candidate.values()):
+                first_turn_usage = candidate
         for key, value in stats.items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 total = usage.get(key, 0) + value
@@ -70,7 +75,7 @@ def _summary(messages, completed: Counter) -> tuple[dict, str, dict, int]:
             raise TypeError("内容块格式错误")
         if block.get("type") == "text":
             parts.append(_string(block.get("text")))
-    return last, "".join(parts).strip(), usage, turns
+    return last, "".join(parts).strip(), usage, turns, first_turn_usage
 
 
 def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants_at_exit: bool,
@@ -131,7 +136,7 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
     try:
         if incomplete or pending:
             raise ValueError("事件不完整")
-        last, response, usage, turns = _summary((end or {}).get("messages"), completed)
+        last, response, usage, turns, first_turn_usage = _summary((end or {}).get("messages"), completed)
     except (TypeError, ValueError, OverflowError):
         code = "process_group_remained" if descendants_at_exit else "invalid_result"
         message = _REMAINED if descendants_at_exit else "Pi 事件不完整或终态格式无效；执行状态未知"
@@ -143,7 +148,7 @@ def parse_pi_events(stdout: bytes, diagnostic: str, returncode: int, descendants
     result = {**base, "status": "success" if valid else "error", "stop_reason": stop,
               "provider": last.get("provider"), "requested_alias": last.get("model"),
               "response": response or None, "session_id": session_id, "usage": usage or None,
-              "turns": turns, "tool_errors": tool_errors}
+              "first_turn_usage": first_turn_usage, "turns": turns, "tool_errors": tool_errors}
     if not valid:
         if descendants_at_exit:
             code, message = "process_group_remained", _REMAINED

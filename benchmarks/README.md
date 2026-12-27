@@ -196,11 +196,23 @@ python -m pytest -q tests/test_benchmark_metrics.py
 
 ## 多 Agent 单任务对照
 
-每条已审阅尝试都在同一行记录主 Agent 的派发、验收和每个 Sub 的非重叠用量：`token_usage` 是调用列表，每次调用必须同时给出四个非负整数 `input`、`cacheRead`、`cacheWrite`、`output`。`input` 不含缓存读写；不能把 `totalTokens` 或已包含的推理 token 再累加。汇总器不会读取会话或自动归一化 `runner.py` 的异构原始用量。漏报的调用需用户显式用 `null` 占位，无法发现未记录的调用；缺少任一调用或任一分量时，该尝试的用量未知，`token_totals` 及 `weighted_tokens` 缺用量时均为 `null`，不能以零补齐。任一尝试缺失时，`summarize` 的该 `variant` 整体 `token_totals` 必须为 `null`。否则每个 `variant` 新增 `token_totals`，汇总所有尝试（包括失败）的四个分量。整单和只测叶子的结果分组，不能混比；同一次调用只能选择逐轮值或完整汇总之一。
+每条已审阅尝试都在同一行记录主 Agent 的派发、验收和每个 Sub 的非重叠用量。`token_usage` 是调用列表；每个 part 的 `input`、`cacheRead`、`cacheWrite`、`output` 必须是非负整数，且 `input` 不含缓存读写。按会话拆分时每个 `part` 代表一次会话合计，每会话一项，不能逐轮重复；只计算总成本时仍可按轮记录非重叠用量，但会话拆分与逐轮拆分不可混算。Pi receipt 的 `usage` 与顶层 `first_turn_usage` 合并为单个 part，最短可运行写法和数字例为：
+
+```python
+receipt = {"usage": {"input": 100, "cacheRead": 200, "cacheWrite": 20, "output": 10},
+           "first_turn_usage": {"input": 40, "cacheRead": 80, "cacheWrite": 8, "output": 4}}
+token_usage = [None if receipt.get("usage") is None else {
+    **receipt["usage"], "first_turn_usage": receipt.get("first_turn_usage")
+}]
+# [{"input": 100, "cacheRead": 200, "cacheWrite": 20, "output": 10,
+#   "first_turn_usage": {"input": 40, "cacheRead": 80, "cacheWrite": 8, "output": 4}}]
+```
+
+总 `usage` 缺失时用 `null`（Python `None`）；四个总量字段必须是非负整数，不能把 `totalTokens` 或已包含的推理 token 再累加。`first_turn_usage` 的四个字段可选；总额缺失会使该尝试的完整 `token_totals` 与 `weighted_tokens` 未知，仅首轮用量缺失则只使 `first_turn_token_totals` 与 `later_turn_token_totals` 未知，完整 `token_totals` 仍可计算。已知首轮任一项超过本次总量或不是非负整数都必须报错。首轮统计包含任务及首次输出，不是系统提示固定成本；`first_turn_token_totals` 是各 part 首轮之和，`later_turn_token_totals` 是总 `token_totals` 减首轮之和。旧版本缺值不推断，也不声称读取线上数据；漏报调用须显式用 `null` 占位，不能以零补齐。任一调用或分量缺失时，该尝试的 `token_totals`、`weighted_tokens` 均为 `null`；每个 `variant` 汇总所有尝试（包括失败），但任一尝试缺失用量时，该 `variant` 的 `token_totals` 也必须为 `null`。整单和只测叶子的结果分组，不能混比；同一次调用只能选择逐轮值或完整汇总之一。汇总器不读取会话或自动归一化异构 runner 输出。
 
 `weighted_tokens` 仍按未缓存输入 + 0.1 × 缓存读 + 1.25 × 缓存写 + 5 × 输出计，不是账单；例如 `input=100, cacheRead=200, cacheWrite=20, output=10` 得 195 个加权 token。`weighted_tokens_per_successful_task` 再除以独立验收成功的任务数；无成功、未知任务或用量不完整时为 `null`。缓存读占比由分析者从已知分量计算，不是程序直接输出；当四个分量均已知且 `input + cacheRead + cacheWrite > 0` 时才报告：`cacheRead / (input + cacheRead + cacheWrite)`；零或未知不报告。`elapsed_seconds` 从开始处理到验收结束，不能加总并行时长。
 
-本项目 Orchestra 协作对照固定由 Super 负责规划和最终验收，Sub 负责独占范围内全部实现与修复，不比较 Super 直接实现。依次单独改变计划深度、实现并发度、自检范围，其余条件固定。固定终验与验收门槛，比较已定位小修的 Super 集中检查和 Sub 局部自检：集中检查只适用于低风险小改、Super 能立即执行同一现成命令且没有额外必需自检；不确定或高风险仍由 Sub 做必要局部行为检查。两组使用同一反例、同一终验和同一任务边界；先用反例证实终验能抓错，再按最终题目评分。
+本项目 Orchestra 协作对照固定由 Super 负责规划和最终验收，Sub 负责独占范围内全部实现与修复，不比较 Super 直接实现。依次单独改变计划深度、实现并发度、自检范围，其余条件固定。固定终验与验收门槛，比较已定位小修的 Super 集中检查和 Sub 局部自检：集中检查只适用于低风险小改、Super 能立即执行同一现成命令且没有额外必需自检；不确定或高风险仍由 Sub 做必要局部行为检查。两组使用同一反例、同一终验和同一任务边界；先用反例证实终验能抓错，再按最终题目评分。实现与回归对照须使用相同外部验收和原版反例，并将返工计入对应组。
 
 共用造题与环境准备单列；每组自己的计划、派发、集成和验收计入本组；工具错误单列其实际错误和用量状态；缓存读写差异单列，不能把缓存差异解释成质量收益；未启动的尝试单列，不能当作失败、零成本或分母，若有调度开销必须另记。所有已启动尝试都保留成功、失败和未知结果。各组缓存写均为零时，若需要假设相同缓存读占比 `r`，仅可报告敏感性公式 `(input+cacheRead)*(1-0.9*r)+5*output`，并明确这是同一假设下的推算，不是实测。
 

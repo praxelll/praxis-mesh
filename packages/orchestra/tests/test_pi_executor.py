@@ -75,6 +75,42 @@ def test_partial_turn_usage_does_not_report_a_false_total():
     assert receipt["usage"] == {"output": 6}
 
 
+def test_first_turn_usage_uses_first_assistant_after_user_prefix_and_ignores_last_missing_fields():
+    first = assistant(usage={"input": 11, "output": 12, "cacheRead": 13, "cacheWrite": 14,
+                             "extra": 99})
+    last = assistant(usage={"input": 21, "output": 22, "cacheRead": 23})
+    receipt, code, _ = parse(events({"type": "agent_end", "messages": [{"role": "user"}, first, last]}))
+    assert code == 0 and receipt["status"] == "success"
+    assert receipt["turns"] == 2
+    assert receipt["first_turn_usage"] == {"input": 11, "output": 12, "cacheRead": 13, "cacheWrite": 14}
+    assert receipt["usage"] == {"input": 32, "output": 34, "cacheRead": 36, "extra": 99}
+
+
+@pytest.mark.parametrize("first_usage", [
+    {},
+    {"output": 2, "cacheRead": 3, "cacheWrite": 4},
+    {"input": -1, "output": 2, "cacheRead": 3, "cacheWrite": 4},
+    {"input": True, "output": 2, "cacheRead": 3, "cacheWrite": 4},
+    {"input": 1.0, "output": 2, "cacheRead": 3, "cacheWrite": 4},
+])
+def test_first_turn_usage_invalid_first_assistant_does_not_fall_back_to_last(first_usage):
+    first = assistant(usage=first_usage)
+    last = assistant(usage={"input": 21, "output": 22, "cacheRead": 23, "cacheWrite": 24})
+    receipt, code, _ = parse(events({"type": "agent_end", "messages": [{"role": "user"}, first, last]}))
+    assert code == 0 and receipt["status"] == "success"
+    assert receipt["turns"] == 2 and receipt["first_turn_usage"] is None
+
+
+def test_first_turn_usage_accepts_zero_extra_fields_and_single_turn():
+    first = assistant(usage={"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                             "totalTokens": 0})
+    receipt, code, _ = parse(events({"type": "agent_end", "messages": [first]}))
+    assert code == 0 and receipt["status"] == "success"
+    assert receipt["turns"] == 1 and receipt["first_turn_usage"] == {
+        "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+    assert receipt["usage"] == {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0}
+
+
 def test_success_requires_stop_provider_text_and_sums_usage():
     first = {**assistant(stop="toolUse"), "content": [{"type": "toolCall", "name": "read"}]}
     out = events({"type": "session", "id": "s1"},
