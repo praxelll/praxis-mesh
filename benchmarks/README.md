@@ -196,13 +196,15 @@ python -m pytest -q tests/test_benchmark_metrics.py
 
 ## 多 Agent 单任务对照
 
-在已审阅的一行尝试中加上 `"token_usage":[{"input":100,"cacheRead":200,"cacheWrite":20,"output":10}]`，对应 195 个加权 token。`weighted_tokens` 为各次尝试（含失败）之和，按未缓存输入 + 0.1 × 缓存读 + 1.25 × 缓存写 + 5 × 输出计，不是账单。`weighted_tokens_per_successful_task` 再除以独立验收成功的任务数；无成功或有未知任务时该比值为 null。缺调用、缺分量或没给用量则两项都未知。不能把包含缓存的输入直接当 `input`，也不再累加 `totalTokens` 或已经包含的推理 token。
+每条已审阅尝试都在同一行记录主 Agent 的派发、验收和每个 Sub 的非重叠用量：`token_usage` 是调用列表，每次调用必须同时给出四个非负整数 `input`、`cacheRead`、`cacheWrite`、`output`。`input` 不含缓存读写；不能把 `totalTokens` 或已包含的推理 token 再累加。汇总器不会读取会话或自动归一化 `runner.py` 的异构原始用量。漏报的调用需用户显式用 `null` 占位，无法发现未记录的调用；缺少任一调用或任一分量时，该尝试的用量未知，`token_totals` 及 `weighted_tokens` 缺用量时均为 `null`，不能以零补齐。任一尝试缺失时，`summarize` 的该 `variant` 整体 `token_totals` 必须为 `null`。否则每个 `variant` 新增 `token_totals`，汇总所有尝试（包括失败）的四个分量。整单和只测叶子的结果分组，不能混比；同一次调用只能选择逐轮值或完整汇总之一。
 
-汇总器不会读取会话或自动归一化 `runner.py` 的异构原始用量。整单对照要在同一行包括主 Agent 的派发、验收和每个 Sub 的用量；同一次调用选逐轮值或完整汇总之一。`elapsed_seconds` 从开始处理到验收结束，不能加总并行时长。只测叶子时另分组，不能与整单比较。
+`weighted_tokens` 仍按未缓存输入 + 0.1 × 缓存读 + 1.25 × 缓存写 + 5 × 输出计，不是账单；例如 `input=100, cacheRead=200, cacheWrite=20, output=10` 得 195 个加权 token。`weighted_tokens_per_successful_task` 再除以独立验收成功的任务数；无成功、未知任务或用量不完整时为 `null`。缓存读占比由分析者从已知分量计算，不是程序直接输出；当四个分量均已知且 `input + cacheRead + cacheWrite > 0` 时才报告：`cacheRead / (input + cacheRead + cacheWrite)`；零或未知不报告。`elapsed_seconds` 从开始处理到验收结束，不能加总并行时长。
 
-本项目 Orchestra 协作对照固定由 Super 负责规划、Sub 负责全部实现及修复，Super 独立验收，不比较 Super 直接实现。按顺序隔离计划深度、实现并发度、自检范围：同一基线先比较只给接口与补充关键算法和边界；在计划与自检相同的条件下比较单 Sub 整包与双 Sub 并行；再固定分块比较 Sub 局部检查与重复跑回归。各组终验必须一致；反例先证实新验收能抓错，题目修正后全部按最终版评分。
+本项目 Orchestra 协作对照固定由 Super 负责规划和最终验收，Sub 负责独占范围内全部实现与修复，不比较 Super 直接实现。依次单独改变计划深度、实现并发度、自检范围，其余条件固定。固定终验与验收门槛，比较已定位小修的 Super 集中检查和 Sub 局部自检：集中检查只适用于低风险小改、Super 能立即执行同一现成命令且没有额外必需自检；不确定或高风险仍由 Sub 做必要局部行为检查。两组使用同一反例、同一终验和同一任务边界；先用反例证实终验能抓错，再按最终题目评分。
 
-共享准备成本单列，派发、写计划与验收均计入；质量优先，再比较成本和耗时。参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system)、[并行编码研究](https://arxiv.org/abs/2610.10263) 和 [Aider 的架构师角色拆分](https://aider.chat/2024/09/26/architect.html)：仅借鉴角色拆分，不引用倍率。
+共用造题与环境准备单列；每组自己的计划、派发、集成和验收计入本组；工具错误单列其实际错误和用量状态；缓存读写差异单列，不能把缓存差异解释成质量收益；未启动的尝试单列，不能当作失败、零成本或分母，若有调度开销必须另记。所有已启动尝试都保留成功、失败和未知结果。各组缓存写均为零时，若需要假设相同缓存读占比 `r`，仅可报告敏感性公式 `(input+cacheRead)*(1-0.9*r)+5*output`，并明确这是同一假设下的推算，不是实测。
+
+参考 [Anthropic 的协作实验](https://www.anthropic.com/research/multi-agent-research-system)、[并行编码研究](https://arxiv.org/abs/2610.10263) 和 [Aider 的架构师角色拆分](https://aider.chat/2024/09/26/architect.html)：仅借鉴角色拆分，不引用倍率。
 
 ## 开始真实对照前
 

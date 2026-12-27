@@ -31,6 +31,7 @@ def test_weighted_tokens_include_all_workers_and_failed_attempts_not_usd():
     call = dict(input=10, cacheRead=20, cacheWrite=3, output=4, totalTokens=37, reasoning=2)
     value = result([receipt(1, False, token_usage=[call]), receipt(2, token_usage=[call, call]),
                     receipt(task_id="other", token_usage=[call])])
+    assert value["token_totals"] == {"input": 40, "cacheRead": 80, "cacheWrite": 12, "output": 16}
     assert value["weighted_tokens"] == 143
     assert value["weighted_tokens_per_successful_task"] == 71.5
     assert value["total_cost_usd"] == 3
@@ -42,8 +43,24 @@ def test_weighted_tokens_include_all_workers_and_failed_attempts_not_usd():
 @pytest.mark.parametrize("missing", [None, [None], [{}], [dict(input=2, cacheRead=2, output=1)]])
 def test_missing_token_usage_is_not_zero(missing):
     zero = dict(input=0, cacheRead=0, cacheWrite=0, output=0)
-    assert result([receipt(token_usage=[zero])])["weighted_tokens_per_successful_task"] == 0
+    value = result([receipt(token_usage=[zero])])
+    assert value["token_totals"] == {"input": 0, "cacheRead": 0, "cacheWrite": 0, "output": 0}
+    assert value["weighted_tokens_per_successful_task"] == 0
+    assert result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])["token_totals"] is None
     assert result([receipt(token_usage=[zero]), receipt(2, token_usage=missing)])["weighted_tokens"] is None
+
+
+def test_missing_usage_does_not_skip_later_invalid_usage():
+    with pytest.raises(ValueError, match="token_usage"):
+        result([receipt(token_usage=[{}]), receipt(2, token_usage=[{"input": False}])])
+
+
+def test_weighted_tokens_divide_once_after_variant_aggregation():
+    usage = {"input": 0, "cacheRead": 1, "cacheWrite": 0, "output": 0}
+    value = result([receipt(1, token_usage=[usage]), receipt(2, token_usage=[usage]),
+                    receipt(3, token_usage=[usage])])
+    assert value["token_totals"] == {"input": 0, "cacheRead": 3, "cacheWrite": 0, "output": 0}
+    assert value["weighted_tokens"] == 0.3
 
 
 @pytest.mark.parametrize("bad", [[], {}, [1], [{"input": False}], [None, {"output": -1}], [{"cacheWrite": 0.5}]])

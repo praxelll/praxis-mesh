@@ -42,30 +42,35 @@ def validate(record: dict) -> dict:
     return record
 
 
-def _weighted_units(record):
-    """非重叠 token 分量；以 1/20 个未缓存输入 token 为单位整数累加。"""
-    parts = record.get("token_usage")
-    if parts is None:
-        return None
-    if not isinstance(parts, list) or not parts:
-        raise ValueError("token_usage 必须为非空调用列表或 null")
-    total = 0
+_TOKEN_WEIGHTS = {"input": 20, "cacheRead": 2, "cacheWrite": 25, "output": 100}
+
+
+def _token_totals(attempts):
+    """按 variant 汇总 token 分量；缺失数据不阻止后续收据校验。"""
+    totals = {key: 0 for key in _TOKEN_WEIGHTS}
     incomplete = False
-    for part in parts:
-        if part is None:
+    for record in attempts:
+        parts = record.get("token_usage")
+        if parts is None:
             incomplete = True
             continue
-        if not isinstance(part, dict):
-            raise ValueError("token_usage 每项必须是对象或 null")
-        for key, weight in (("input", 20), ("cacheRead", 2), ("cacheWrite", 25), ("output", 100)):
-            value = part.get(key)
-            if value is None:
+        if not isinstance(parts, list) or not parts:
+            raise ValueError("token_usage 必须为非空调用列表或 null")
+        for part in parts:
+            if part is None:
                 incomplete = True
-            elif type(value) is not int or value < 0:
-                raise ValueError(f"token_usage.{key} 必须是非负整数或 null")
-            else:
-                total += weight * value
-    return None if incomplete else total
+                continue
+            if not isinstance(part, dict):
+                raise ValueError("token_usage 每项必须是对象或 null")
+            for key in _TOKEN_WEIGHTS:
+                value = part.get(key)
+                if value is None:
+                    incomplete = True
+                elif type(value) is not int or value < 0:
+                    raise ValueError(f"token_usage.{key} 必须是非负整数或 null")
+                else:
+                    totals[key] += value
+    return None if incomplete else totals
 
 
 def summarize(records: list[dict]) -> dict:
@@ -98,13 +103,16 @@ def summarize(records: list[dict]) -> dict:
         costs_known = all(row.get("cost_usd") is not None for row in attempts)
         interventions_known = all(row.get("human_interventions") is not None for row in attempts)
         cost = sum(row["cost_usd"] for row in attempts) if costs_known else None
-        units = [_weighted_units(row) for row in attempts]
-        weighted = None if None in units else sum(units) / 20
+        token_totals = _token_totals(attempts)
+        weighted = None if token_totals is None else (
+            sum(_TOKEN_WEIGHTS[key] * token_totals[key] for key in _TOKEN_WEIGHTS) / 20
+        )
         elapsed = sum(row["elapsed_seconds"] for row in attempts)
         results[variant] = {
             "tasks": len(tasks), "attempts": len(attempts),
             "successful_tasks": succeeded, "unknown_tasks": unknown,
             "task_success_rate": succeeded / len(tasks) if not unknown else None,
+            "token_totals": token_totals,
             "weighted_tokens": weighted,
             "weighted_tokens_per_successful_task": (
                 weighted / succeeded if weighted is not None and succeeded and not unknown else None
