@@ -170,6 +170,7 @@ def summarize(records: list[dict]) -> dict:
         for row in attempts:
             tasks[row["task_id"]].append(row)
         succeeded = unknown = repeated_failures = 0
+        first_attempt_successes = retry_attempts = 0
         for rows in tasks.values():
             rows.sort(key=lambda row: row["attempt"])
             if any(row["goal_verified"] is True for row in rows):
@@ -178,6 +179,10 @@ def summarize(records: list[dict]) -> dict:
                 unknown += 1
             previous_failure = False
             for row in rows:
+                if row["attempt"] == 1 and row["goal_verified"] is True:
+                    first_attempt_successes += 1
+                if row["attempt"] > 1:
+                    retry_attempts += 1
                 if previous_failure and row["goal_verified"] is False:
                     repeated_failures += 1
                 previous_failure = row["goal_verified"] is False
@@ -215,6 +220,8 @@ def summarize(records: list[dict]) -> dict:
         results[variant] = {
             "tasks": len(tasks), "attempts": len(attempts),
             "successful_tasks": succeeded, "unknown_tasks": unknown,
+            "first_attempt_successes": first_attempt_successes,
+            "retry_attempts": retry_attempts,
             "task_success_rate": succeeded / len(tasks) if not unknown else None,
             "token_totals": token_totals,
             "first_turn_token_totals": first_turn_token_totals,

@@ -67,6 +67,21 @@ def compare(
     }
 
 
+def cache_savings_range(
+    records: list[dict], baseline: str, candidate: str,
+) -> tuple[float, float] | None:
+    """Return the sorted cache-read sensitivity range for a comparison."""
+    at_zero = compare(records, baseline, candidate, cache_read_fraction=0)[
+        "savings_fraction"
+    ]
+    at_one = compare(records, baseline, candidate, cache_read_fraction=1)[
+        "savings_fraction"
+    ]
+    if at_zero is None or at_one is None:
+        return None
+    return tuple(sorted((at_zero, at_one)))
+
+
 def _task_ids(records: list[dict], variant: str) -> set[str]:
     return {record["task_id"] for record in records if record["variant"] == variant}
 

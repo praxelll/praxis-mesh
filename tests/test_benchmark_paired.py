@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from benchmarks.paired import compare
+from benchmarks.paired import cache_savings_range, compare
 
 
 def _receipt(
@@ -191,6 +191,36 @@ def test_compare_can_report_negative_savings():
     ]
 
     assert compare(records, "baseline", "candidate")["savings_fraction"] == -1
+
+
+def test_cache_savings_range_uses_real_cache_endpoints_and_sorts():
+    records = [
+        _receipt("baseline", "task-1", goal_verified=False, input_tokens=4),
+        _receipt("baseline", "task-1", attempt=2, input_tokens=6),
+        _receipt("candidate", "task-1", input_tokens=0, output_tokens=1),
+    ]
+
+    assert cache_savings_range(records, "baseline", "candidate") == (-4, 0.5)
+    assert cache_savings_range(records, "candidate", "baseline") == (-1, 0.8)
+
+
+def test_cache_savings_range_returns_none_for_unknown_cost():
+    records = [
+        _receipt("baseline", "task-1", input_tokens=None),
+        _receipt("candidate", "task-1"),
+    ]
+
+    assert cache_savings_range(records, "baseline", "candidate") is None
+
+
+def test_cache_savings_range_propagates_task_mismatch():
+    records = [
+        _receipt("baseline", "task-1"),
+        _receipt("candidate", "task-2"),
+    ]
+
+    with pytest.raises(ValueError, match="task_id"):
+        cache_savings_range(records, "baseline", "candidate")
 
 
 def test_compare_does_not_count_a_failed_task_among_multiple_tasks():

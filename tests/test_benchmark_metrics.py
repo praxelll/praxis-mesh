@@ -262,6 +262,27 @@ def test_repeated_failure_is_explicitly_per_attempt():
     assert value["repeated_failure_rate_per_attempt"] == pytest.approx(1 / 3)
 
 
+def test_first_attempt_successes_and_retry_attempts_ignore_input_order():
+    value = result([
+        receipt(2, True, task_id="x"),
+        receipt(1, False, task_id="x"),
+        receipt(3, False, task_id="y"),
+        receipt(1, True, task_id="y"),
+        receipt(4, True, task_id="z"),
+    ])
+    assert value["first_attempt_successes"] == 1
+    assert value["retry_attempts"] == 3
+
+
+def test_unknown_first_attempt_is_not_counted_as_first_attempt_success():
+    value = result([
+        receipt(1, None, task_id="unknown"),
+        receipt(2, True, task_id="unknown"),
+    ])
+    assert value["first_attempt_successes"] == 0
+    assert value["retry_attempts"] == 1
+
+
 def test_missing_intervention_data_is_unknown():
     assert result([receipt(human_interventions=None)])["human_interventions"] is None
 

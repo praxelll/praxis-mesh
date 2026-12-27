@@ -223,7 +223,7 @@ token_usage = [None if receipt.get("usage") is None else {
 从源码根目录用 `benchmarks.paired.compare(records, baseline, candidate)` 做正式两组比较；它只选择两个指定 `variant`，会拒绝同名、缺组、重复收据或两组 `task_id` 集合不同的输入。每条收据的 `token_usage` 是非重叠调用列表；`split=N` 表示前 N 项归 Super、其余归 Sub，必须是非负整数且不超过列表长度。缺失／`null` 的 `split` 或不完整用量会使该变体的 `super_weighted_tokens`／`sub_weighted_tokens` 为 `null`，但原始加权总量仍按完整用量计算。
 
 ```python
-from benchmarks.paired import compare
+from benchmarks.paired import compare, cache_savings_range
 from benchmarks.summarize import summarize
 
 usage = lambda value: {
@@ -245,7 +245,10 @@ summary = summarize(records)
 print({variant: (value["sub_first_turn_weighted_tokens"],
                  value["sub_later_turn_weighted_tokens"])
        for variant, value in summary["variants"].items()})
+print({variant: (value["first_attempt_successes"], value["retry_attempts"])
+       for variant, value in summary["variants"].items()})
 print("measured:", compare(records, "baseline", "candidate"))
+print("cache range:", cache_savings_range(records, "baseline", "candidate"))
 print("f=.8 sensitivity estimate:",
       compare(records, "baseline", "candidate", cache_read_fraction=0.8))
 # measured: savings_fraction ≈ 0.102564
@@ -253,6 +256,8 @@ print("f=.8 sensitivity estimate:",
 ```
 
 `sub_first_turn_weighted_tokens` 与 `sub_later_turn_weighted_tokens` 需要总量和 `split` 完整且所有 Sub 首轮完整（不要求 Super 首轮）；无 Sub 且 `split` 与总量完整时为零，本例因缺少 Sub 首轮而均为 `None`。`cache_read_fraction=None` 默认实测；传入非 `bool` 且位于 `[0,1]` 的 `int`/`float` 时，按 `(input+cacheRead)*(1-.9*f)+1.25*cacheWrite+5*output` 同比例推算，不改变配对门槛。
+`cache_savings_range` 把共用缓存读比例从 0 到 1 视为变量；基线成本为正时成本是仿射函数，节省率单调或恒定，返回排序后的端点 `(min, max)`，不是实测值或置信区间；原有不可比门槛不满足时返回 `None`，非法输入仍报错。
+`summarize` 各组的 `first_attempt_successes` 只计 `attempt=1` 且 `goal_verified=true` 的任务，`retry_attempts` 只计 `attempt>1` 的记录，不推算缺失次数。
 
 只有两组全部任务独立验收成功、两组完整用量已知且基线总加权量为正时，`savings_fraction` 才计算为 `1 - candidate_weighted / baseline_weighted`；否则为 `None`。该工具不判断 `task_id` 是否真正等质：必须固定独立验收、任务边界和测试覆盖，并区分自测通过与验收遗漏。
 
